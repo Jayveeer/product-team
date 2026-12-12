@@ -101,15 +101,22 @@ them, not by reading code:
 
 ### 7. Lighthouse (mobile): Performance ≥ 90, Accessibility ≥ 95, Best Practices ≥ 95, SEO ≥ 90. (Builder may request a documented exception from Jayveer.)
 - **Checks:** pt-qa.
-- **How:** per page, against a production build (not a dev server):
+- **How:** per page, against a production build (not a dev server), 3 runs,
+  each to its own file:
   ```sh
-  npx lighthouse "$URL" --no-enable-error-reporting --form-factor=mobile \
-    --only-categories=performance,accessibility,best-practices,seo \
-    --output=json --output-path="${TMPDIR:-/tmp}/pt-lh.json" --quiet --chrome-flags="--headless=new"
-  jq '.categories | map_values(.score * 100 | round)' "${TMPDIR:-/tmp}/pt-lh.json"
+  for i in 1 2 3; do
+    npx lighthouse "$URL" --no-enable-error-reporting --form-factor=mobile \
+      --only-categories=performance,accessibility,best-practices,seo \
+      --output=json --output-path="${TMPDIR:-/tmp}/pt-lh-$i.json" --quiet --chrome-flags="--headless=new"
+  done
+  # median (middle of the 3 sorted scores) per category; null if any run had no score
+  jq -s 'map(.categories | map_values(if .score == null then null else (.score * 100 | round) end)) as $r
+         | $r[0] | keys | map({(.): ([$r[][.]] | if any(. == null) then null else (sort | .[1]) end)}) | add' \
+     "${TMPDIR:-/tmp}"/pt-lh-1.json "${TMPDIR:-/tmp}"/pt-lh-2.json "${TMPDIR:-/tmp}"/pt-lh-3.json
   ```
-  Pass: performance ≥ 90, accessibility ≥ 95, best-practices ≥ 95, seo ≥ 90.
-  Run 3 times and take the median performance score.
+  Pass: median performance ≥ 90, accessibility ≥ 95, best-practices ≥ 95,
+  seo ≥ 90. A `null` score (Lighthouse could not compute the category, e.g.
+  page error or no paint) is a fail.
 - **n/a / exception:** only via a spec line approved by Jayveer naming the
   category, the score reached, and why.
 
@@ -139,7 +146,7 @@ them, not by reading code:
 - **Checks:** pt-security.
 - **How:**
   ```sh
-  git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' \
+  git grep -nIE --untracked -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' \
     -e '(sk|rk)_live_[0-9A-Za-z]{16,}' -e 'sk-[A-Za-z0-9_-]{20,}' -e 'gh[pousr]_[A-Za-z0-9]{36}' \
     -e 'xox[abprs]-[A-Za-z0-9-]{10,}' \
     -e "(api[_-]?key|secret|passw(or)?d|token)[\"' ]*[:=] *[\"'][^\"' ]{8,}" \

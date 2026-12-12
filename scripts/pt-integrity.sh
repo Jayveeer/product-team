@@ -2,8 +2,14 @@
 # Fingerprint the protected files of a project so tampering that slips past
 # hooks/protect-paths.sh (e.g. a Bash write the heuristic missed) is caught.
 #
-# Usage: pt-integrity.sh snapshot <project>   write .product-team/integrity.sha256
+# Usage: pt-integrity.sh snapshot <project>   write the snapshot (lead only)
 #        pt-integrity.sh verify   <project>   compare against the snapshot
+# The snapshot is written twice: .product-team/integrity.sha256 (for people)
+# and a lead-only copy outside the project,
+# $HOME/.product-team-runs/<sha256 of the absolute project root>/integrity.sha256.
+# verify uses the outside copy; only if it is missing does it fall back to the
+# in-project file, with a warning on stderr. hooks/protect-paths.sh blocks
+# roles from running `snapshot`.
 # Env:   PT_PROTECT  colon-separated globs relative to the project, same meaning
 #                    and default as in hooks/protect-paths.sh (`**` crosses
 #                    directories, `*` and `?` stay within one).
@@ -87,12 +93,17 @@ cmd="$1"
 proj="$2"
 [ -d "$proj" ] || die "no such project directory: $proj"
 snap="$proj/.product-team/integrity.sha256"
+root="$(cd "$proj" && pwd -P)" || die "cannot resolve $proj"
+runs="$HOME/.product-team-runs/$(printf '%s' "$root" | shasum -a 256 | cut -c1-64)"
+lead="$runs/integrity.sha256"
 
 case "$cmd" in
   snapshot)
     mkdir -p "$proj/.product-team" || die "cannot create $proj/.product-team"
+    mkdir -p "$runs" || die "cannot create $runs"
     tmp="$(mktemp "${TMPDIR:-/tmp}/pt-integ-snap.XXXXXX")" || die "mktemp failed"
     if fingerprint "$proj" >"$tmp"; then
+      cp "$tmp" "$lead" || { rm -f "$tmp"; die "cannot write $lead"; }
       mv "$tmp" "$snap"
       echo "pt-integrity: snapshot of $(wc -l <"$snap" | tr -d ' ') protected files written to .product-team/integrity.sha256"
     else
@@ -101,15 +112,22 @@ case "$cmd" in
     fi
     ;;
   verify)
-    [ -f "$snap" ] || die "no snapshot at $snap; run: pt-integrity.sh snapshot <project>"
+    if [ -f "$lead" ]; then
+      base="$lead"
+    elif [ -f "$snap" ]; then
+      echo "pt-integrity: warning: lead-only copy $lead missing; using in-project $snap, which a role could have rewritten" >&2
+      base="$snap"
+    else
+      die "no snapshot at $lead or $snap; the lead runs: pt-integrity.sh snapshot <project>"
+    fi
     now="$(mktemp "${TMPDIR:-/tmp}/pt-integ-now.XXXXXX")" || die "mktemp failed"
     fingerprint "$proj" >"$now" || { rm -f "$now"; die "could not fingerprint $proj"; }
     report="$(awk '
       { h = substr($0, 1, 64); p = substr($0, 67) }
-      FNR == NR { old[p] = h; next }
+      FILENAME == ARGV[1] { old[p] = h; next }
       { if (!(p in old)) print "added: " p; else if (old[p] != h) print "changed: " p; seen[p] = 1 }
       END { for (p in old) if (!(p in seen)) print "removed: " p }
-    ' "$snap" "$now" | LC_ALL=C sort -t: -k2)"
+    ' "$base" "$now" | LC_ALL=C sort -t: -k2)"
     rm -f "$now"
     if [ -n "$report" ]; then
       echo "pt-integrity: protected files differ from the snapshot:"

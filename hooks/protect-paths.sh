@@ -337,6 +337,15 @@ pt_git_reserved() {
   return 1
 }
 
+# Integrity snapshots are lead-only: block any command that mentions both
+# pt-integrity and snapshot (any path form, wrapper, `bash -c`, variable
+# indirection). `pt-integrity.sh verify` stays allowed.
+pt_bash_integrity_snapshot() {
+  case "$1" in *pt-integrity*) ;; *) return 1 ;; esac
+  case "$1" in *snapshot*) return 0 ;; esac
+  return 1
+}
+
 # --- main -------------------------------------------------------------------
 pt_main() {
   local input tool path cmd hit abs rel
@@ -373,6 +382,10 @@ EOF
     Bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       [ -n "$cmd" ] || exit 0
+      if pt_bash_integrity_snapshot "$cmd"; then
+        echo "pt: integrity snapshots are lead-only" >&2
+        exit 2
+      fi
       if pt_has_write_form "$cmd"; then
         hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
       fi

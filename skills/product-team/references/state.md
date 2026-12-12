@@ -7,7 +7,7 @@ Per-project files kept by the lead (the main session running `/product-team`):
 | `state.json` | lead; `require-green.sh` sets `.green` | schema below; resume reads `stage` |
 | `spec.md` | pt-planner | approved at Gate 1; protected |
 | `checks.sh` | lead (optional) | if present, the only check `require-green.sh` runs; protected |
-| `integrity.sha256` | `scripts/pt-integrity.sh snapshot` | after pt-qa `write-tests`; `verify` after each builder phase |
+| `integrity.sha256` | `scripts/pt-integrity.sh snapshot` (lead only; the hook blocks roles) | after pt-qa `write-tests`; `verify` after each builder phase. Readable copy only: `snapshot` also writes the copy `verify` trusts to `$HOME/.product-team-runs/<sha256 of the absolute project root>/integrity.sha256`, outside the project. `verify` falls back to this in-project file (with a warning) only if that copy is missing |
 | `.green-attempts` | `require-green.sh` | consecutive blocked stops (max 5) |
 | `report.md` | lead | final report, template below |
 

@@ -181,6 +181,26 @@ for c in "git status" "git diff" "git log --oneline" "git add src/app.js" \
   expect_bash 0 "$c"
 done
 
+echo "integrity snapshots are lead-only"
+expect_snap() { # command
+  run_hook "$(bash_json "$1")"
+  assert_eq 2 "$RC" "snapshot [$1] exit"
+  case "$ERR" in
+    *"pt: integrity snapshots are lead-only"*) assert_eq 1 1 "snapshot [$1] stderr" ;;
+    *) assert_eq "pt: integrity snapshots are lead-only" "$ERR" "snapshot [$1] stderr" ;;
+  esac
+}
+for c in "bash ~/product-team/scripts/pt-integrity.sh snapshot ." \
+  "/Users/x/product-team/scripts/pt-integrity.sh snapshot \"$proj\"" \
+  "./scripts/pt-integrity.sh snapshot ." "sh scripts/pt-integrity.sh snapshot ." \
+  "/bin/bash \"/Users/x/product team/scripts/pt-integrity.sh\" snapshot ." \
+  "bash -c 'pt-integrity.sh snapshot .'" "npm test && bash pt-integrity.sh snapshot ." \
+  "s=snapshot; bash pt-integrity.sh \$s ."; do
+  expect_snap "$c"
+done
+expect_bash 0 "bash ~/product-team/scripts/pt-integrity.sh verify ."
+expect_bash 0 "npm test && bash scripts/pt-integrity.sh verify \"$proj\""
+
 echo "bad input fails closed"
 run_hook "not json"
 assert_eq 2 "$RC" "unparseable input blocked"

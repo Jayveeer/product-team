@@ -8,6 +8,8 @@ hook="$here/../hooks/protect-paths.sh"
 tmp="$(mktmp_space)"
 trap 'rm -rf "$tmp"' EXIT
 unset PT_PROTECT
+export HOME="$tmp/home"
+mkdir -p "$HOME"
 
 # fresh project under a path containing a space
 setup() {
@@ -100,6 +102,42 @@ assert_eq no "$(grep -q 'a\.spec\.ts$' "$d/.product-team/integrity.sha256" && ec
 echo "y" >"$d/src/app.js"
 PT_PROTECT='src/**' run verify "$d"
 assert_eq 1 "$RC" "override: change detected"
+
+echo "lead-only copy outside the project"
+d="$(setup)"
+run snapshot "$d"
+abs="$(cd "$d" && pwd -P)"
+key="$(printf '%s' "$abs" | shasum -a 256 | cut -c1-64)"
+outside="$HOME/.product-team-runs/$key/integrity.sha256"
+assert_eq yes "$([ -s "$outside" ] && echo yes)" "snapshot writes \$HOME/.product-team-runs/<sha of root>/integrity.sha256"
+assert_eq "$(cat "$d/.product-team/integrity.sha256")" "$(cat "$outside")" "outside copy equals in-project copy"
+echo "tampered" >>"$d/tests/e2e/a.spec.ts"
+( cd "$d" && shasum -a 256 tests/e2e/a.spec.ts ) >"$tmp/line"
+grep -v 'tests/e2e/a.spec.ts$' "$d/.product-team/integrity.sha256" | cat - "$tmp/line" >"$tmp/forged"
+mv "$tmp/forged" "$d/.product-team/integrity.sha256"
+assert_eq yes "$(grep -qF "$(cat "$tmp/line")" "$d/.product-team/integrity.sha256" && echo yes)" "forged in-project snapshot holds the tampered hash"
+run verify "$d"
+assert_eq 1 "$RC" "tamper + rewritten in-project snapshot still fails verify"
+assert_eq yes "$(printf '%s\n' "$OUT" | grep -q 'changed: tests/e2e/a.spec.ts' && echo yes)" "names the tampered file"
+rm -f "$d/.product-team/integrity.sha256"
+run verify "$d"
+assert_eq 1 "$RC" "deleting the in-project snapshot does not help"
+
+echo "fallback to in-project snapshot warns"
+d="$(setup)"
+run snapshot "$d"
+rm -rf "$HOME/.product-team-runs"
+run verify "$d"
+assert_eq 0 "$RC" "fallback verify passes when unchanged"
+assert_eq yes "$(printf '%s\n' "$OUT" | grep -qi 'warning' && echo yes)" "fallback warns"
+
+echo "empty snapshot then a new file is 'added'"
+d="$(mktemp -d "$tmp/Empty Site.XXXXXX")"
+run snapshot "$d"
+mkdir -p "$d/tests/e2e" && echo x >"$d/tests/e2e/n.spec.ts"
+run verify "$d"
+assert_eq 1 "$RC" "empty snapshot: change detected"
+assert_eq yes "$(printf '%s\n' "$OUT" | grep -q 'added: tests/e2e/n.spec.ts' && echo yes)" "labelled added"
 
 echo "errors"
 d="$(setup)"
