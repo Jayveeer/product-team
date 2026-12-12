@@ -10,13 +10,20 @@
 # and no checks.sh means nothing to run: pass. E2E tests are not run here.
 #
 # Fail: exit 2, last 40 lines of failing output on stderr, bump
-# .product-team/.green-attempts. Pass: reset counter, exit 0. After 5
-# consecutive blocks: exit 0, reset counter, set "green": false in
+# .product-team/.green-attempts. Pass: reset counter, set "green": true in an
+# existing state.json, exit 0. After 5 consecutive blocks: exit 0, counter
+# stays at 5 (later stops are allowed until a pass), set "green": false in
 # .product-team/state.json. Does not rely on stop_hook_active.
 #
 # bash 3.2 / BSD userland compatible (macOS).
 
 MAX_BLOCKS=5
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "pt: require-green needs jq on PATH (macOS: /usr/bin/jq); cannot verify checks, blocking" >&2
+  exit 2
+fi
+export CI=1
 
 input="$(cat)"
 cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
@@ -30,16 +37,22 @@ pt_dir="$root/.product-team"
 counter="$pt_dir/.green-attempts"
 state="$pt_dir/state.json"
 out="$(mktemp "${TMPDIR:-/tmp}/pt-green.XXXXXX")" || exit 0
-trap 'rm -f "$out"' EXIT
+one="$(mktemp "${TMPDIR:-/tmp}/pt-green1.XXXXXX")" || exit 0
+trap 'rm -f "$out" "$one"' EXIT
 
-# run_check <label> <cmd...>: append output to $out; return the command's status.
+# run_check <label> <cmd...>: run one check; only a failing check adds its
+# last 40 lines (each cut to 500 chars) to $out. Returns the command's status.
 run_check() {
   local label="$1" rc
   shift
-  echo "== $label ==" >>"$out"
-  "$@" >>"$out" 2>&1
+  "$@" >"$one" 2>&1
   rc=$?
-  [ "$rc" -eq 0 ] || echo "pt: check failed: $label (exit $rc)" >>"$out"
+  if [ "$rc" -ne 0 ]; then
+    {
+      echo "== FAILED: $label (exit $rc) =="
+      tail -n 40 "$one" | cut -c1-500
+    } >>"$out"
+  fi
   return "$rc"
 }
 
@@ -74,13 +87,15 @@ run_all_checks() {
   return "$failed"
 }
 
-set_green_false() {
-  mkdir -p "$pt_dir"
+# set_green <true|false>: atomic jq write; creates state.json only for false.
+set_green() {
   local tmp
+  if [ "$1" = true ] && [ ! -s "$state" ]; then return 0; fi
+  mkdir -p "$pt_dir"
   tmp="$(mktemp "$pt_dir/.state.XXXXXX")" || return 0
-  if [ -s "$state" ] && jq '.green = false' "$state" >"$tmp" 2>/dev/null; then
+  if [ -s "$state" ] && jq ".green = $1" "$state" >"$tmp" 2>/dev/null; then
     mv "$tmp" "$state"
-  elif jq -n '{green: false}' >"$tmp"; then
+  elif [ "$1" = false ] && jq -n '{green: false}' >"$tmp"; then
     mv "$tmp" "$state"
   else
     rm -f "$tmp"
@@ -93,12 +108,13 @@ case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
 
 if run_all_checks; then
   mkdir -p "$pt_dir" 2>/dev/null && echo 0 >"$counter"
+  set_green true
   exit 0
 fi
 
 if [ "$prev" -ge "$MAX_BLOCKS" ]; then
-  echo 0 >"$counter"
-  set_green_false
+  echo "$MAX_BLOCKS" >"$counter"
+  set_green false
   echo "pt: checks still failing after $MAX_BLOCKS blocked stops; allowing stop, recorded green=false in .product-team/state.json" >&2
   exit 0
 fi

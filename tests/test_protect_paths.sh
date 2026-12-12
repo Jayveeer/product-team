@@ -56,6 +56,8 @@ expect_file 2 edit-abs-e2e
 expect_file 2 multiedit-workflow
 expect_file 2 notebook-e2e
 expect_file 2 write-pwconfig
+expect_file 2 write-checks
+expect_file 2 edit-state
 expect_file 2 edit-dotdot
 
 # exact stderr text
@@ -73,6 +75,7 @@ expect_bash 2 "sed -i '' s/a/b/ tests/e2e/a.spec.ts"
 expect_bash 2 "echo x > tests/e2e/a.spec.ts"
 expect_bash 2 "echo x >tests/e2e/a.spec.ts"
 expect_bash 2 "echo x >> .product-team/spec.md"
+expect_bash 2 "echo 0 > .product-team/.green-attempts"
 expect_bash 2 "rm -rf tests/e2e"
 expect_bash 2 "rm -rf tests"
 expect_bash 2 "rm tests/e2e/*.ts"

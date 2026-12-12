@@ -50,6 +50,9 @@ done
 run_hook "$d"
 assert_eq 0 "$RC" "sixth call allows stop"
 assert_eq false "$(jq -r .green "$d/.product-team/state.json")" "state.json green=false"
+assert_eq 5 "$(cat "$d/.product-team/.green-attempts")" "counter stays at 5 after breaker trips"
+run_hook "$d"
+assert_eq 0 "$RC" "later stops allowed immediately"
 
 echo "state.json preserved when present"
 d="$(setup proj-node-fail)"
@@ -66,6 +69,29 @@ cp "$fx/proj-node-pass/package.json" "$fx/proj-node-pass/test.js" "$d/"
 run_hook "$d"
 assert_eq 0 "$RC" "fixed project passes"
 assert_eq 0 "$(cat "$d/.product-team/.green-attempts")" "counter reset on pass"
+
+echo "pass clears stale green=false"
+d="$(setup proj-node-pass)"
+mkdir -p "$d/.product-team"
+echo '{"phase":"qa","green":false}' > "$d/.product-team/state.json"
+run_hook "$d"
+assert_eq true "$(jq -r .green "$d/.product-team/state.json")" "green=true after pass"
+assert_eq qa "$(jq -r .phase "$d/.product-team/state.json")" "other keys kept"
+d="$(setup proj-static)"
+run_hook "$d"
+assert_eq no "$([ -e "$d/.product-team/state.json" ] && echo yes || echo no)" "no state.json created on pass"
+
+echo "failing check output not pushed out by later passing check"
+d="$(setup proj-node-pass)"
+cat > "$d/package.json" <<'J'
+{"scripts":{"lint":"echo LINT_BROKEN_HERE; exit 1","test":"node -e \"for(var i=0;i<100;i++)console.log('passing line '+i)\""}}
+J
+run_hook "$d"
+assert_eq 2 "$RC" "lint failure blocks"
+case "$ERR" in *LINT_BROKEN_HERE*) r=yes ;; *) r=no ;; esac
+assert_eq yes "$r" "lint failure in stderr despite long passing test output"
+case "$ERR" in *"passing line 5"*) r=yes ;; *) r=no ;; esac
+assert_eq no "$r" "passing check output not emitted"
 
 echo "checks.sh overrides"
 d="$(setup proj-node-pass)"

@@ -14,7 +14,7 @@
 #
 # bash 3.2 / BSD userland compatible (macOS).
 
-PT_DEFAULT_PROTECT='tests/e2e/**:.product-team/spec.md:.github/workflows/**:playwright.config.*'
+PT_DEFAULT_PROTECT='tests/e2e/**:.product-team/**:.github/workflows/**:playwright.config.*'
 
 pt_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
