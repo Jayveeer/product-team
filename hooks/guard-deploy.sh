@@ -23,8 +23,10 @@ gd_block() {
 
 # Normalised words, one per line; segment boundaries become a lone ";".
 gd_words() {
-  printf '%s' "$1" | tr -d '"\047\\' | tr '\n' ';' \
-    | sed -E 's/(\|\||&&|[;|&()`])/ ; /g' | tr ' \t' '\n\n' | grep -v '^$'
+  local c="$1" bsnl=$'\\\n'
+  c="${c//"$bsnl"/}" # join backslash-newline continuations
+  printf '%s' "$c" | tr -d '"\047\\' | tr '\n' ';' \
+    | sed -E 's/(\|\||&&|[;|&()`<>])/ ; /g' | tr ' \t' '\n\n' | grep -v '^$'
 }
 
 # Directory after `cd $2` from $1 (lexical; tracks `cd x && git push`).
@@ -64,8 +66,8 @@ gd_push_check() {
     spec="${specs[$i]#+}"
     dst="${spec##*:}"
     dst="${dst#+}"
-    gd_is_protected_branch "$dst" && gd_block "git push ... ${specs[$i]}"
-    if [ "$dst" = HEAD ] && gd_is_protected_branch "$cur"; then
+    gd_is_protected_branch "${dst##*/}" && gd_block "git push ... ${specs[$i]}"
+    if { [ "$dst" = HEAD ] || [ "$dst" = @ ]; } && gd_is_protected_branch "$cur"; then
       gd_block "git push ... HEAD while on $cur"
     fi
     i=$((i + 1))
@@ -97,12 +99,12 @@ gd_check_segment() {
         for ((j = i + 1; j < n; j++)); do
           a="${W[$j]}"
           case "$a" in
-            --prod | --prod=* | --production | --production=* | --target=production | promote | rollback)
+            --prod | --prod=* | --production | --production=* | --target=production | promote | rollback | alias)
               gd_block "vercel $a" ;;
             --target) [ "${W[$((j + 1))]:-}" = production ] && gd_block "vercel --target production" ;;
           esac
         done ;;
-      netlify | netlify-cli)
+      netlify | netlify-cli | ntl)
         for ((j = i + 1; j < n; j++)); do
           a="${W[$j]}"
           case "$a" in
@@ -135,6 +137,12 @@ gd_check_segment() {
         fi ;;
       gh)
         for ((j = i + 1; j < n; j++)); do
+          if [ "${W[$j]}" = api ]; then
+            for ((k = j + 1; k < n; k++)); do
+              a="$(printf '%s' "${W[$k]}" | tr '[:upper:]' '[:lower:]')"
+              case "$a" in *merge* | *refs/heads/main* | *refs/heads/master*) gd_block "gh api $a" ;; esac
+            done
+          fi
           case "${W[$j]}" in
             pr | api)
               for ((k = j + 1; k < n; k++)); do
@@ -142,11 +150,12 @@ gd_check_segment() {
               done ;;
           esac
         done ;;
+      gh-pages) gd_block "gh-pages" ;;
       render)
         for ((j = i + 1; j < n; j++)); do
           case "${W[$j]}" in deploy | deploys) gd_block "render ${W[$j]}" ;; esac
         done ;;
-      firebase)
+      firebase | firebase-tools)
         for ((j = i + 1; j < n; j++)); do
           [ "${W[$j]}" = deploy ] && gd_block "firebase deploy"
         done ;;
@@ -182,10 +191,14 @@ gd_main() {
   cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
   [ -n "$cwd" ] || cwd="$PWD"
 
-  # Deploy-hook URLs, wherever they appear.
-  case "$cmd" in
+  # Deploy-hook / GitHub API URLs, wherever they appear (lower-cased, quotes removed).
+  local flat
+  flat="$(printf '%s' "$cmd" | tr -d '"\047\\' | tr '[:upper:]' '[:lower:]')"
+  case "$flat" in
     *api.render.com/deploy* | *api.vercel.com/v1/integrations/deploy* | *api.netlify.com/build_hooks*)
       gd_block "deploy hook URL" ;;
+    *api.github.com*merge* | *api.github.com*refs/heads/main* | *api.github.com*refs/heads/master*)
+      gd_block "GitHub API merge/ref update" ;;
   esac
 
   dir="$cwd"

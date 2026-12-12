@@ -63,7 +63,7 @@ blocked 'eval "vercel --prod"'
 blocked 'echo $(vercel --prod)'
 blocked 'netlify deploy --prod'
 blocked 'netlify deploy -p'
-blocked 'npx netlify-cli deploy --prod' # no tool word? see netlify-cli below
+blocked 'npx netlify-cli deploy --prod'
 blocked 'firebase deploy'
 blocked 'firebase deploy --only hosting'
 blocked 'wrangler deploy'
@@ -113,6 +113,27 @@ allowed 'netlify deploy'
 allowed 'gh pr view 3'
 allowed 'curl https://example.com'
 
+echo "-- review bypasses"
+blocked "git push origin \\
+main"
+blocked "vercel deploy \\
+  --prod"
+blocked 'git push origin main>/dev/null'
+blocked 'vercel --prod>out.txt'
+blocked 'git push origin @' "$onmain"
+blocked 'git push origin HEAD:heads/main'
+blocked 'gh api repos/o/r/merges -f base=main'
+blocked "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}'"
+blocked 'gh api -X PATCH repos/o/r/git/refs/heads/main'
+blocked 'curl -X PUT https://api.github.com/repos/o/r/pulls/3/merge'
+blocked 'curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main'
+blocked 'curl -X POST https://API.RENDER.COM/deploy/srv-xxx?key=abc'
+blocked "curl -X POST 'https://api.render.com''/deploy/srv-xxx'"
+blocked 'npx firebase-tools deploy'
+blocked 'ntl deploy --prod'
+blocked 'vercel alias set my-deploy.vercel.app example.com'
+blocked 'npx gh-pages -d dist'
+allowed 'git push origin @' "$onpt"
 echo "-- non-Bash and bad input"
 out="$(printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"/x"},"cwd":"/"}' | /bin/bash "$hook" 2>&1)"
 assert_eq 0 "$?" "non-Bash tool allowed"
