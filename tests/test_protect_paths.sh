@@ -265,6 +265,23 @@ env_probe 2 "empty allow-only: bash write src blocked" "$(bash_json "echo x > sr
 env_probe 0 "empty allow-only: npm test allowed" "$(bash_json "npm test 2>&1 | tail -40")" "PT_ALLOW_ONLY="
 env_probe 0 "empty allow-only: git diff allowed" "$(bash_json "git diff main...HEAD")" "PT_ALLOW_ONLY="
 env_probe 0 "empty allow-only: write to /tmp allowed" "$(bash_json "npm audit --json > /tmp/audit.json")" "PT_ALLOW_ONLY="
+for c in "node -e \"console.log(1)\"" "git diff main...HEAD > /tmp/d.txt" "git log main..HEAD > /tmp/x" \
+  "git log origin/main..HEAD > /tmp/x" "python3 -c \"print(1)\" > /tmp/p.txt" "node -e \"const a = b.c; console.log(a > 1)\"" \
+  "perl -e \"print 1\"" "npm view lodash.merge version > /tmp/v.txt" "node -e \"console.log(\\\`a\\\` < 2, {x: 1})\" > /tmp/q" \
+  "bash -c 'npm test 2>&1 | tail -5' > /tmp/t.txt" "node -e \"console.log('a;b|c&d')\""; do
+  env_probe 0 "empty allow-only: bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY="
+done
+for c in "echo x > a.js" "echo hi >notes.txt" "touch newfile" "node -e \"require('fs').writeFileSync('src/a.js','x')\"" \
+  "perl -pi -e s/a/b/ src/app.js" "cp /tmp/x README.md" "git diff > review.patch" "bash -c 'echo hi > src/a.js'" \
+  "sh -c \"cd /tmp && echo x\" > out.txt" "eval \"echo hi > src/a.js\""; do
+  env_probe 2 "empty allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY="
+done
+for c in "python3 -m http.server 4173" "python3 -m http.server 4173 --directory tests/e2e" \
+  "cp /tmp/x \"$proj/tests/e2e/a.spec.ts\"" "node -e \"console.log(1)\" > /tmp/n.txt"; do
+  env_probe 0 "allow-only qa: bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY=$QA_ALLOW"
+done
+env_probe 2 "allow-only qa: bash cp into quoted src path with spaces blocked" \
+  "$(bash_json "cp /tmp/x \"$proj/src/new file.js\"")" "PT_ALLOW_ONLY=$QA_ALLOW"
 run_hook "$(fj Write src/a.js)"
 assert_eq 0 "$RC" "allow-only unset: Write src allowed (default mode unchanged)"
 

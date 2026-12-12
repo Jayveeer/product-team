@@ -437,35 +437,107 @@ EOF
   [ "$n" -gt 0 ]
 }
 
-# pt_bash_pathlike <token>: 0 if a command word looks like a file path rather
-# than a command name, flag, URL, variable or sed expression.
-pt_bash_pathlike() {
+# pt_allow_candidate <token> <is-write-target>: 0 if the word should be judged
+# as a path. Write targets (redirect targets, arguments of rm/cp/mv/tee/...)
+# always are; other words only when they exist, or contain `/` with an
+# existing parent. Flags, URLs, `$VAR`, `%`, `@pkg` and git ranges (a..b,
+# a...b) never are.
+pt_allow_candidate() {
   local t="$1" abs
   case "$t" in
     "" | -* | *://* | *'$'* | *%* | @*) return 1 ;;
     . | ..) return 0 ;;
+    *[!/.]..*) return 1 ;;
   esac
+  [ "$2" = 1 ] && return 0
   abs="$(pt_abs "$t" "$PT_CWD")"
   [ -e "$abs" ] && return 0
-  case "$t" in
-    */*) [ -d "${abs%/*}" ] && return 0 ;;
-    *.*) return 0 ;;
-  esac
+  case "$t" in */*) [ -d "${abs%/*}" ] && return 0 ;; esac
   return 1
 }
 
-# Echo the first path token of a writing command that lies in the project
-# (or above it) but outside PT_ALLOW_ONLY.
+# Words of a command for the allow-only check, one per line: quotes removed
+# (a quoted string stays one word: its spaces and shell operators are
+# stored as control chars \016-\032, see pt_unprotect), harmless
+# redirections dropped, each redirection a lone ">", separators a lone ";".
+pt_bash_wwords() {
+  printf '%s' "$1" | awk 'BEGIN { SP = " \t>;|&()`<{}," }
+    { out = ""; n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (q == "") { if (c == "\"" || c == "\047") q = c }
+        else if (c == q) q = ""
+        else if ((k = index(SP, c)) > 0) c = sprintf("%c", k + 13)
+        out = out c
+      }
+      print out }' | tr '\n' ';' \
+    | sed -E 's/[0-9]*>&[0-9-]+//g; s/&?[0-9]*>>?[[:space:]]*\/dev\/null//g' \
+    | tr -d '"\047\\' \
+    | sed -E 's/[0-9]*>>?/ > /g; s/(\|\||&&|[;|&()`<{},])/ ; /g' \
+    | tr ' \t' '\n\n' | grep -v '^$'
+}
+
+# Echo the first path a writing command names that lies in the project (or
+# at/above its root) but outside PT_ALLOW_ONLY. Paths outside the project
+# (e.g. /tmp) are allowed.
+pt_unprotect() {
+  printf '%s' "$1" | tr '\016\017\020\021\022\023\024\025\026\027\030\031\032' ' \t>;|&()`<{},'
+}
+
 pt_bash_outside_allow() {
-  local t abs
-  while IFS= read -r t; do
-    pt_bash_pathlike "$t" || continue
-    abs="$(pt_abs "$t" "$PT_CWD")"
-    if pt_is_ancestor "$abs"; then printf '%s' "$t"; return 0; fi
+  local w cmdw="" redir=0 skip="" target abs t
+  while IFS= read -r w; do
+    case "$w" in
+      ";") cmdw=""; redir=0; skip=""; continue ;;
+      ">") redir=1; continue ;;
+    esac
+    case "$w" in *[[:cntrl:]]*) w="$(pt_unprotect "$w")" ;; esac
+    target=0
+    if [ "$redir" = 1 ]; then
+      target=1; redir=0
+    elif [ "$skip" = shell ]; then
+      # bash -c '<code>': check the inner command the same way.
+      skip=""; pt_bash_outside_allow "$w" && return 0; continue
+    elif [ "$skip" = code ]; then
+      # node -e / python -c '<code>': only dir/file paths inside it count.
+      skip=""
+      while IFS= read -r t; do
+        pt_allow_candidate "$t" 0 || continue
+        abs="$(pt_abs "$t" "$PT_CWD")"
+        [ -n "$(pt_root_forms "$abs")" ] || continue
+        pt_write_allowed "$abs" || { printf '%s' "$t"; return 0; }
+      done <<EOP
+$(printf '%s' "$w" | grep -oE '[A-Za-z0-9_.~-]*/[A-Za-z0-9_./-]+')
+EOP
+      continue
+    elif [ -z "$cmdw" ]; then
+      case "$w" in *=*) continue ;; esac # VAR=value prefix
+      case "${w##*/}" in sudo | env | command | exec | nohup | time | nice | xargs) continue ;; esac
+      case "$w" in *" "*) pt_bash_outside_allow "$w" && return 0; continue ;; esac # eval-like quoted command
+      cmdw="${w##*/}"; continue
+    else
+      # Inline code / module name of an interpreter is not a path.
+      case "$cmdw:$w" in
+        bash:-c | sh:-c | zsh:-c | dash:-c) skip=shell; continue ;;
+        node:-e | node:-p | node:--eval | node:--print | node:-r | node:--require | \
+          python*:-c | python*:-m | perl:-e | perl:-E | ruby:-e | ruby:-r | php:-r)
+          skip=code; continue ;;
+      esac
+      case "$w" in -*) continue ;; esac
+      if [ "$cmdw" = eval ]; then pt_bash_outside_allow "$w" && return 0; continue; fi
+      case "$cmdw" in
+        tee | cp | mv | rm | rmdir | unlink | shred | touch | truncate | ln | install | \
+          rsync | ditto | chmod | chown | dd | mkdir) target=1 ;;
+      esac
+    fi
+    case "$w" in *=*) w="${w#*=}" ;; esac
+    pt_allow_candidate "$w" "$target" || continue
+    abs="$(pt_abs "$w" "$PT_CWD")"
+    if pt_is_ancestor "$abs"; then printf '%s' "$w"; return 0; fi
     [ -n "$(pt_root_forms "$abs")" ] || continue # outside the project
-    pt_write_allowed "$abs" || { printf '%s' "$t"; return 0; }
+    pt_write_allowed "$abs" || { printf '%s' "$w"; return 0; }
   done <<EOF
-$(pt_bash_tokens "$1")
+$(pt_bash_wwords "$1")
 EOF
   return 1
 }
