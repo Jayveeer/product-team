@@ -5,7 +5,21 @@
 #   {"tool_name":..., "tool_input":{"file_path"|"notebook_path"|"command":...}, "cwd":...}
 # Env:   PT_PROTECT  colon-separated globs relative to the project (cwd).
 #                    `**` matches across directories, `*` and `?` within one.
-# Exit:  2 + stderr "pt: <path> is protected for this role" when blocked; 0 otherwise.
+#        PT_ALLOW_ONLY (optional) colon-separated globs: the role may write ONLY
+#                    inside these (project-root relative). Replaces the default
+#                    PT_PROTECT list (an explicit PT_PROTECT still applies too).
+#                    Set but empty = no writes inside the project at all.
+#                    Bash: a command with a write form is blocked when it names
+#                    a project path outside the globs (paths outside the
+#                    project, e.g. /tmp, stay allowed).
+#        PT_DENY_READ (optional) colon-separated globs the role may not read
+#                    via Read, Grep, Glob or Bash. A glob without `/` matches
+#                    the file name at any depth (`*.js`); PT_ALLOW_ONLY globs
+#                    are exempt. Grep/Glob and recursive Bash searches (grep -r,
+#                    rg, find, ...) over a directory that may hold denied files
+#                    are blocked too.
+# Exit:  2 + stderr "pt: <path> is protected for this role" (or "... is not
+#        readable for this role ...") when blocked; 0 otherwise.
 #
 # Bash commands are checked with a token heuristic, not a shell parser: a
 # command is blocked when it both names a protected path (or a parent of one,
@@ -133,19 +147,47 @@ pt_touches() {
 # Relative forms of absolute path $1 against the project root and the cwd,
 # logical and physical. Echoes one per line (empty when outside that root).
 pt_rel_forms() {
-  local abs="$1" dir base phys r
+  local abs="$1" phys r
   for r in "$PT_ROOT" "$PT_ROOT_PHYS" "$PT_CWD" "$PT_CWD_PHYS"; do
     pt_rel "$abs" "$r"; echo
   done
-  # Resolve symlinks in the existing parent directory.
+  phys="$(pt_phys "$abs")" || return 0
+  pt_rel "$phys" "$PT_ROOT_PHYS"; echo
+  pt_rel "$phys" "$PT_CWD_PHYS"; echo
+}
+
+# Absolute path $1 with symlinks in its longest existing parent resolved.
+pt_phys() {
+  local abs="$1" dir base phys
   dir="$abs"
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir="${dir%/*}"; done
   [ -n "$dir" ] || dir=/
-  phys="$(cd "$dir" 2>/dev/null && pwd -P)" || return 0
+  phys="$(cd "$dir" 2>/dev/null && pwd -P)" || return 1
   base="${abs#"$dir"}"
-  phys="$(pt_normalize "$phys$base")"
-  pt_rel "$phys" "$PT_ROOT_PHYS"; echo
-  pt_rel "$phys" "$PT_CWD_PHYS"; echo
+  pt_normalize "$phys$base"
+}
+
+# Project-root relative forms of absolute $1 (logical and physical), one per
+# line, empty ones dropped. The allow-only and deny-read modes judge paths
+# against the project root only, not the cwd.
+pt_root_forms() {
+  local abs="$1" phys
+  {
+    pt_rel "$abs" "$PT_ROOT"; echo
+    pt_rel "$abs" "$PT_ROOT_PHYS"; echo
+    if phys="$(pt_phys "$abs")"; then pt_rel "$phys" "$PT_ROOT_PHYS"; echo; fi
+  } | grep -v '^$'
+}
+
+# 0 if absolute $1 is the project root, the cwd, or an ancestor of either.
+pt_is_ancestor() {
+  local a="$1" r
+  [ "$a" = / ] && return 0
+  for r in "$PT_ROOT" "$PT_ROOT_PHYS" "$PT_CWD" "$PT_CWD_PHYS"; do
+    [ "$a" = "$r" ] && return 0
+    [ "${r#"$a"/}" != "$r" ] && return 0
+  done
+  return 1
 }
 
 pt_block() {
@@ -377,6 +419,214 @@ pt_bash_runs_hit() {
   return 1
 }
 
+# --- PT_ALLOW_ONLY mode ----------------------------------------------------
+pt_allow_set() { [ -n "${PT_ALLOW_ONLY+x}" ]; }
+
+# pt_write_allowed <abs>: 0 if every project-root form of the path is inside
+# PT_ALLOW_ONLY (so a symlink out of an allowed dir is caught). Paths outside
+# the project have no root form and are not allowed.
+pt_write_allowed() {
+  local rel n=0
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    n=$((n + 1))
+    pt_match "$rel" "$PT_ALLOW_ONLY" || return 1
+  done <<EOF
+$(pt_root_forms "$1")
+EOF
+  [ "$n" -gt 0 ]
+}
+
+# pt_bash_pathlike <token>: 0 if a command word looks like a file path rather
+# than a command name, flag, URL, variable or sed expression.
+pt_bash_pathlike() {
+  local t="$1" abs
+  case "$t" in
+    "" | -* | *://* | *'$'* | *%* | @*) return 1 ;;
+    . | ..) return 0 ;;
+  esac
+  abs="$(pt_abs "$t" "$PT_CWD")"
+  [ -e "$abs" ] && return 0
+  case "$t" in
+    */*) [ -d "${abs%/*}" ] && return 0 ;;
+    *.*) return 0 ;;
+  esac
+  return 1
+}
+
+# Echo the first path token of a writing command that lies in the project
+# (or above it) but outside PT_ALLOW_ONLY.
+pt_bash_outside_allow() {
+  local t abs
+  while IFS= read -r t; do
+    pt_bash_pathlike "$t" || continue
+    abs="$(pt_abs "$t" "$PT_CWD")"
+    if pt_is_ancestor "$abs"; then printf '%s' "$t"; return 0; fi
+    [ -n "$(pt_root_forms "$abs")" ] || continue # outside the project
+    pt_write_allowed "$abs" || { printf '%s' "$t"; return 0; }
+  done <<EOF
+$(pt_bash_tokens "$1")
+EOF
+  return 1
+}
+
+# --- PT_DENY_READ mode -----------------------------------------------------
+pt_block_read() {
+  echo "pt: $1 is not readable for this role (judge the product through the browser, not its source)" >&2
+  exit 2
+}
+
+# 0 if absolute $1 is / or a strict ancestor of the project root.
+pt_above_root() {
+  local a="$1"
+  [ "$a" = / ] && return 0
+  [ "${PT_ROOT#"$a"/}" != "$PT_ROOT" ] && return 0
+  [ "${PT_ROOT_PHYS#"$a"/}" != "$PT_ROOT_PHYS" ] && return 0
+  return 1
+}
+
+# pt_deny_match <rel>: 0 if rel matches PT_DENY_READ (globs without `/` match
+# the file name at any depth) and is not exempt (PT_ALLOW_ONLY).
+pt_deny_match() {
+  local rel="$1" g hit=1 IFS=:
+  [ -n "$rel" ] || return 1
+  set -f
+  for g in $PT_DENY_READ; do
+    [ -n "$g" ] || continue
+    case "$g" in
+      */*) pt_match "$rel" "$g" && hit=0 ;;
+      *) { pt_match "${rel##*/}" "$g" || pt_match "$rel" "$g"; } && hit=0 ;;
+    esac
+    [ "$hit" = 0 ] && break
+  done
+  set +f
+  [ "$hit" = 0 ] || return 1
+  pt_match "$rel" "${PT_ALLOW_ONLY:-}" && return 1
+  return 0
+}
+
+# pt_dir_denied <rel>: 0 if a search over project directory rel may reach
+# denied files.
+pt_dir_denied() {
+  local rel="$1" g pre IFS=:
+  pt_match "$rel" "${PT_ALLOW_ONLY:-}" && return 1
+  [ "$rel" = . ] && return 0
+  pt_deny_match "$rel" && return 0
+  set -f
+  for g in $PT_DENY_READ; do
+    [ -n "$g" ] || continue
+    case "$g" in
+      */*)
+        pre="$(pt_lower "$(pt_glob_prefix "$g")")"
+        if [ "${pre#"$(pt_lower "$rel")"/}" != "$pre" ]; then set +f; return 0; fi ;;
+      *) set +f; return 0 ;; # a file-name glob can match anywhere below
+    esac
+  done
+  set +f
+  return 1
+}
+
+# pt_read_denied <abs> [dir]: 0 if reading the file (or, with "dir",
+# searching below the directory) may expose denied files.
+pt_read_denied() {
+  local abs="$1" mode="$2" rel
+  if [ "$mode" = dir ] && pt_above_root "$abs"; then return 0; fi
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if [ "$mode" = dir ]; then
+      pt_dir_denied "$rel" && return 0
+    else
+      pt_deny_match "$rel" && return 0
+    fi
+  done <<EOF
+$(pt_root_forms "$abs")
+EOF
+  return 1
+}
+
+# Bash: echo the first token that reads a denied path. Any command naming a
+# denied path is blocked (cat, head, less, git show HEAD:x, node -e ...), and
+# recursive searches (grep -r, rg, ag, ack, find, tree, ls -R, git grep) are
+# blocked over directories that may hold denied files, including the
+# implicit cwd when no path is given.
+pt_bash_read_hit() {
+  local cmd="$1" t p abs w cmdw="" rec=0 explicit=0
+  while IFS= read -r w; do
+    case "$w" in
+      ";") cmdw="" ;;
+      rg | ag | ack | find | tree) rec=1 ;;
+      git) cmdw=git ;;
+      grep | egrep | fgrep | ls)
+        [ "$cmdw" = git ] && [ "$w" = grep ] && rec=1
+        cmdw="$w" ;;
+      --recursive | --dereference-recursive)
+        case "$cmdw" in grep | egrep | fgrep | ls) rec=1 ;; esac ;;
+      --*) ;;
+      -*)
+        case "$cmdw" in
+          grep | egrep | fgrep) case "$w" in -*[rR]*) rec=1 ;; esac ;;
+          ls) case "$w" in -*R*) rec=1 ;; esac ;;
+        esac ;;
+    esac
+  done <<EOF
+$(pt_bash_words "$cmd")
+EOF
+  while IFS= read -r t; do
+    case "$t" in "" | -* | *://* | *'$'*) continue ;; esac
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      abs="$(pt_abs "$p" "$PT_CWD")"
+      if pt_read_denied "$abs"; then printf '%s' "$p"; return 0; fi
+      if [ -d "$abs" ] || pt_above_root "$abs"; then
+        explicit=1
+        if [ "$rec" = 1 ] && pt_read_denied "$abs" dir; then printf '%s' "$p"; return 0; fi
+      elif [ -e "$abs" ]; then
+        explicit=1
+      fi
+    done <<EOP
+$(printf '%s\n' "$t" | tr ':' '\n')
+EOP
+  done <<EOF
+$(pt_bash_tokens "$cmd")
+EOF
+  if [ "$rec" = 1 ] && [ "$explicit" = 0 ] && pt_read_denied "$PT_CWD" dir; then
+    printf '%s (recursive search of the working directory)' "${PT_CWD##*/}"; return 0
+  fi
+  return 1
+}
+
+# Read / Grep / Glob under PT_DENY_READ.
+pt_check_read_tools() { # tool input
+  local tool="$1" input="$2" path pat abs full lit
+  case "$tool" in
+    Read)
+      path="$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')"
+      [ -n "$path" ] || return 0
+      pt_read_denied "$(pt_abs "$path" "$PT_CWD")" && pt_block_read "$path" ;;
+    Grep)
+      path="$(printf '%s' "$input" | jq -r '.tool_input.path // empty')"
+      abs="$(pt_abs "${path:-.}" "$PT_CWD")"
+      if [ -d "$abs" ] || pt_above_root "$abs"; then
+        pt_read_denied "$abs" dir && pt_block_read "${path:-.}"
+      else
+        pt_read_denied "$abs" && pt_block_read "$path"
+      fi ;;
+    Glob)
+      path="$(printf '%s' "$input" | jq -r '.tool_input.path // empty')"
+      pat="$(printf '%s' "$input" | jq -r '.tool_input.pattern // empty')"
+      case "$pat" in
+        /*) full="$pat" ;;
+        *) full="${path:-.}/$pat" ;;
+      esac
+      # Search root = the literal directory before the first wildcard.
+      lit="$(pt_glob_prefix "$full")"
+      case "$lit" in */*) lit="${lit%/*}" ;; *) lit=. ;; esac
+      [ -n "$lit" ] || lit=/
+      pt_read_denied "$(pt_abs "$lit" "$PT_CWD")" dir && pt_block_read "$full" ;;
+  esac
+  return 0
+}
+
 # --- main -------------------------------------------------------------------
 pt_main() {
   local input tool path cmd hit abs rel
@@ -398,6 +648,16 @@ pt_main() {
   PT_ROOT="$(pt_normalize "$PT_ROOT")"
   PT_ROOT_PHYS="$(cd "$PT_ROOT" 2>/dev/null && pwd -P)" || PT_ROOT_PHYS="$PT_ROOT"
   PT_LIST="${PT_PROTECT:-$PT_DEFAULT_PROTECT}"
+  # Allow-only replaces the default list; an explicit PT_PROTECT still applies.
+  pt_allow_set && PT_LIST="${PT_PROTECT:-}"
+
+  if [ -n "${PT_DENY_READ:-}" ]; then
+    pt_check_read_tools "$tool" "$input"
+    if [ "$tool" = Bash ]; then
+      cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
+      hit="$(pt_bash_read_hit "$cmd")" && pt_block_read "$hit"
+    fi
+  fi
 
   case "$tool" in
     Edit | Write | MultiEdit | NotebookEdit)
@@ -410,6 +670,7 @@ pt_main() {
       done <<EOF
 $(pt_rel_forms "$abs")
 EOF
+      if pt_allow_set && ! pt_write_allowed "$abs"; then pt_block "$path"; fi
       ;;
     Bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
@@ -421,6 +682,9 @@ EOF
       if pt_has_write_form "$cmd"; then
         hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
         hit="$(pt_bash_runs_hit "$cmd")" && pt_block "$hit"
+        if pt_allow_set; then
+          hit="$(pt_bash_outside_allow "$cmd")" && pt_block "$hit"
+        fi
       fi
       hit="$(pt_bash_tool_rewrite "$cmd")" && pt_block "$hit"
       hit="$(pt_bash_lead_only "$cmd")" && pt_block_lead "$hit"

@@ -21,7 +21,7 @@ be marked not applicable. Results go in `.product-team/state.json` → `prd`
 - **Browsers.** Obscura (`~/.local/bin/obscura`, MCP `obscura`) for quick
   looks only; an odd render there is confirmed in Playwright WebKit before it
   is reported. Verdicts come only from Playwright WebKit + Chromium + Firefox.
-- **Setup (pt-qa, once).** `npm i -D @playwright/test @axe-core/playwright
+- **Setup (lead, preflight, once; pt-qa never installs).** `npm i -D @playwright/test @axe-core/playwright
   lighthouse` (creates `package.json` on plain HTML/JS projects), then `npx
   playwright install webkit chromium firefox`. `playwright.config.*` defines
   projects named exactly `webkit`, `chromium`, `firefox`; `baseURL` is

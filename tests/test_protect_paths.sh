@@ -222,6 +222,100 @@ done
 run_hook "$(jq -nc --arg d "$proj" '{tool_name:"Read",tool_input:{file_path:"~/.product-team-runs/abc/integrity.sha256"},cwd:$d}')"
 assert_eq 0 "$RC" "Read of fingerprint copy allowed"
 
+echo "PT_ALLOW_ONLY mode (writes only inside the listed globs)"
+# env_probe <code> <msg> <json> <VAR=value>...: run the hook with extra env.
+env_probe() {
+  local want="$1" msg="$2" json="$3" rc
+  shift 3
+  rc="$(printf '%s' "$json" | env "$@" /bin/bash "$hook" >/dev/null 2>&1; echo $?)"
+  assert_eq "$want" "$rc" "$msg"
+}
+QA_ALLOW='tests/e2e/**:playwright.config.*'
+fj() { jq -cn --arg t "$1" --arg f "$2" --arg d "${3:-$proj}" '{tool_name:$t,tool_input:{file_path:$f},cwd:$d}'; }
+env_probe 2 "allow-only e2e: Write src/a.js blocked" "$(fj Write src/a.js)" "PT_ALLOW_ONLY=tests/e2e/**"
+env_probe 0 "allow-only e2e: Write tests/e2e/a.spec.ts allowed" "$(fj Write tests/e2e/a.spec.ts)" "PT_ALLOW_ONLY=tests/e2e/**"
+env_probe 0 "allow-only e2e: Edit abs tests/e2e allowed" "$(fj Edit "$proj/tests/e2e/a.spec.ts")" "PT_ALLOW_ONLY=tests/e2e/**"
+env_probe 2 "allow-only e2e: Write outside project blocked" "$(fj Write /tmp/pt-x.txt)" "PT_ALLOW_ONLY=tests/e2e/**"
+env_probe 2 "allow-only e2e: Write ../ escape blocked" "$(fj Write tests/e2e/../../src/a.js)" "PT_ALLOW_ONLY=tests/e2e/**"
+env_probe 0 "allow-only qa: Write playwright.config.ts allowed" "$(fj Write playwright.config.ts)" "PT_ALLOW_ONLY=$QA_ALLOW"
+env_probe 2 "allow-only qa: Write package.json blocked" "$(fj Write package.json)" "PT_ALLOW_ONLY=$QA_ALLOW"
+env_probe 2 "allow-only qa: NotebookEdit src blocked" \
+  "$(jq -cn --arg d "$proj" '{tool_name:"NotebookEdit",tool_input:{notebook_path:"src/n.ipynb"},cwd:$d}')" "PT_ALLOW_ONLY=$QA_ALLOW"
+env_probe 0 "allow-only planner: Write .product-team/spec.md allowed" "$(fj Write .product-team/spec.md)" "PT_ALLOW_ONLY=.product-team/spec.md"
+env_probe 2 "allow-only planner: Write .product-team/state.json blocked" "$(fj Write .product-team/state.json)" "PT_ALLOW_ONLY=.product-team/spec.md"
+env_probe 2 "allow-only planner: Write src/index.html blocked" "$(fj Write src/index.html)" "PT_ALLOW_ONLY=.product-team/spec.md"
+env_probe 2 "allow-only: fingerprint copy still blocked" "$(fj Write "$HOME/.product-team-runs/a/integrity.sha256")" "PT_ALLOW_ONLY=**"
+env_probe 0 "allow-only: Read src unaffected" "$(jq -cn --arg d "$proj" '{tool_name:"Read",tool_input:{file_path:"src/app.js"},cwd:$d}')" "PT_ALLOW_ONLY=$QA_ALLOW"
+env_probe 2 "allow-only + explicit PT_PROTECT both apply" "$(fj Write tests/e2e/a.spec.ts)" "PT_ALLOW_ONLY=$QA_ALLOW" "PT_PROTECT=tests/e2e/**"
+touch "$proj/src/app.js"
+for c in "echo x > src/a.js" "echo x > a.js" "sed -i '' s/a/b/ src/app.js" "rm -rf src" "rm -rf tests" \
+  "rm -rf ." "rm -rf .." "cp /tmp/x \"$proj/src/app.js\"" "cat x | tee package.json" "mv tests/e2e/a.spec.ts src/a.js"; do
+  env_probe 2 "allow-only qa: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=$QA_ALLOW"
+done
+for c in "echo x > tests/e2e/a.spec.ts" "sed -i '' s/a/b/ tests/e2e/a.spec.ts" "rm -rf tests/e2e/old" \
+  "npx playwright test tests/e2e/a.spec.ts 2>&1 | tee /tmp/pw.txt" "npx playwright test > /tmp/out.txt" \
+  "curl -s -o /dev/null -w '%{http_code}' http://localhost:4173/pt-no-such-page" "cat src/app.js" "npx playwright test"; do
+  env_probe 0 "allow-only qa: bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY=$QA_ALLOW"
+done
+env_probe 2 "allow-only qa: lead-only git still blocked" "$(bash_json "git checkout main")" "PT_ALLOW_ONLY=$QA_ALLOW"
+env_probe 2 "allow-only qa: update-snapshots still blocked" "$(bash_json "npx playwright test -u")" "PT_ALLOW_ONLY=$QA_ALLOW"
+echo "PT_ALLOW_ONLY set but empty: no project writes at all (reviewer/security)"
+env_probe 2 "empty allow-only: Write src blocked" "$(fj Write src/a.js)" "PT_ALLOW_ONLY="
+env_probe 2 "empty allow-only: bash write src blocked" "$(bash_json "echo x > src/a.js")" "PT_ALLOW_ONLY="
+env_probe 0 "empty allow-only: npm test allowed" "$(bash_json "npm test 2>&1 | tail -40")" "PT_ALLOW_ONLY="
+env_probe 0 "empty allow-only: git diff allowed" "$(bash_json "git diff main...HEAD")" "PT_ALLOW_ONLY="
+env_probe 0 "empty allow-only: write to /tmp allowed" "$(bash_json "npm audit --json > /tmp/audit.json")" "PT_ALLOW_ONLY="
+run_hook "$(fj Write src/a.js)"
+assert_eq 0 "$RC" "allow-only unset: Write src allowed (default mode unchanged)"
+
+echo "PT_DENY_READ mode (QA judges the product through the browser)"
+QA_DENY='src/**:app/**:lib/**:components/**:pages/**:*.js:*.ts:*.css'
+rj() { jq -cn --arg t "$1" --arg f "$2" --arg d "${3:-$proj}" '{tool_name:$t,tool_input:{file_path:$f},cwd:$d}'; }
+gj() { # tool path pattern
+  jq -cn --arg t "$1" --arg p "$2" --arg q "$3" --arg d "$proj" \
+    '{tool_name:$t,tool_input:({pattern:$q} + (if $p == "" then {} else {path:$p} end)),cwd:$d}'
+}
+env_probe 2 "deny-read src: Read src/app.js blocked" "$(rj Read src/app.js)" "PT_DENY_READ=src/**"
+env_probe 0 "deny-read src: Read tests/e2e/a.spec.ts allowed" "$(rj Read tests/e2e/a.spec.ts)" "PT_DENY_READ=src/**"
+env_probe 2 "deny-read src: Bash cat src/app.js blocked" "$(bash_json "cat src/app.js")" "PT_DENY_READ=src/**"
+RC="$(rj Read src/app.js | PT_DENY_READ='src/**' /bin/bash "$hook" 2>&1 >/dev/null)"
+case "$RC" in *"pt: src/app.js is not readable for this role"*) assert_eq 1 1 "deny-read stderr" ;;
+  *) assert_eq "pt: src/app.js is not readable for this role..." "$RC" "deny-read stderr" ;; esac
+mkdir -p "$proj/lib" "$proj/deep/x"
+qa_env() { echo "PT_DENY_READ=$QA_DENY"; echo "PT_ALLOW_ONLY=$QA_ALLOW"; }
+qprobe() { env_probe "$1" "qa deny-read: $2" "$3" "PT_DENY_READ=$QA_DENY" "PT_ALLOW_ONLY=$QA_ALLOW"; }
+qprobe 2 "Read abs src/app.js" "$(rj Read "$proj/src/app.js")"
+qprobe 2 "Read src/x/y.ts" "$(rj Read src/x/y.ts)"
+qprobe 2 "Read lib/util.js" "$(rj Read lib/util.js)"
+qprobe 2 "Read deep/x/site.css (basename glob)" "$(rj Read deep/x/site.css)"
+qprobe 2 "Read index.js" "$(rj Read index.js)"
+qprobe 0 "Read tests/e2e/helpers.ts (exempt)" "$(rj Read tests/e2e/helpers.ts)"
+qprobe 0 "Read playwright.config.ts (exempt)" "$(rj Read playwright.config.ts)"
+qprobe 0 "Read .product-team/spec.md" "$(rj Read .product-team/spec.md)"
+qprobe 0 "Read package.json" "$(rj Read package.json)"
+qprobe 0 "Read outside project" "$(rj Read "$HOME/product-team/skills/product-team/references/production-ready.md")"
+qprobe 2 "Grep path src" "$(gj Grep src foo)"
+qprobe 2 "Grep no path (project root)" "$(gj Grep "" foo)"
+qprobe 2 "Grep path ." "$(gj Grep . foo)"
+qprobe 2 "Grep path lib/util.js" "$(gj Grep lib/util.js foo)"
+qprobe 0 "Grep path tests/e2e" "$(gj Grep tests/e2e AC-1)"
+qprobe 0 "Grep path .product-team/spec.md" "$(gj Grep .product-team/spec.md AC-)"
+qprobe 2 "Glob pattern src/**/*.js" "$(gj Glob "" 'src/**/*.js')"
+qprobe 2 "Glob pattern **/*.ts" "$(gj Glob "" '**/*.ts')"
+qprobe 0 "Glob pattern tests/e2e/**/*.ts" "$(gj Glob "" 'tests/e2e/**/*.ts')"
+qprobe 0 "Glob path tests/e2e" "$(gj Glob tests/e2e '**/*.ts')"
+for c in "cat src/app.js" "head -n 5 src/app.js" "less lib/util.js" "grep -r foo ." "grep -rn foo src" \
+  "grep -R foo" "rg foo" "find . -name '*.js'" "git show HEAD:src/app.js" "tail deep/x/site.css" \
+  "cat *.js" "cat src/*" "node -e \"console.log(require('fs').readFileSync('src/app.js','utf8'))\"" "ls src"; do
+  qprobe 2 "bash [$c]" "$(bash_json "$c")"
+done
+for c in "cat tests/e2e/a.spec.ts" "cat .product-team/spec.md" "grep -rn AC-1 tests/e2e" "npx playwright test" \
+  "npx playwright test --project=webkit --grep @smoke" "curl -s http://localhost:4173/app.js" \
+  "grep -oE 'AC-[0-9]+' .product-team/spec.md | sort -u" "cat playwright.config.ts" "ls tests/e2e"; do
+  qprobe 0 "bash [$c]" "$(bash_json "$c")"
+done
+env_probe 0 "deny-read unset: Read src allowed" "$(rj Read src/app.js)" "PT_PROTECT=tests/e2e/**"
+
 echo "bad input fails closed"
 run_hook "not json"
 assert_eq 2 "$RC" "unparseable input blocked"
