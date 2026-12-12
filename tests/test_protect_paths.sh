@@ -9,11 +9,11 @@ tmp="$(mktmp_space)"
 trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/Client Sites/Foo"
 mkdir -p "$proj/tests/e2e" "$proj/src" "$proj/.product-team" "$proj/.github/workflows"
-unset PT_PROTECT
+unset PT_PROTECT CLAUDE_PROJECT_DIR
 
 # run_hook <json>: sets RC and ERR
 run_hook() {
-  ERR="$(printf '%s' "$1" | bash "$hook" 2>&1 >/dev/null)"
+  ERR="$(printf '%s' "$1" | /bin/bash "$hook" 2>&1 >/dev/null)"
   RC=$?
 }
 
@@ -105,9 +105,9 @@ expect_bash 0 "git status"
 echo "PT_PROTECT override"
 run_hook "$(fixture edit-src)"
 assert_eq 0 "$RC" "src allowed by default"
-RC="$(fixture edit-src | PT_PROTECT='src/**' bash "$hook" >/dev/null 2>&1; echo $?)"
+RC="$(fixture edit-src | PT_PROTECT='src/**' /bin/bash "$hook" >/dev/null 2>&1; echo $?)"
 assert_eq 2 "$RC" "src blocked when PT_PROTECT=src/**"
-RC="$(fixture edit-e2e | PT_PROTECT='src/**' bash "$hook" >/dev/null 2>&1; echo $?)"
+RC="$(fixture edit-e2e | PT_PROTECT='src/**' /bin/bash "$hook" >/dev/null 2>&1; echo $?)"
 assert_eq 0 "$RC" "e2e allowed when PT_PROTECT excludes it"
 
 echo "symlinked cwd (/tmp vs /private/tmp style)"
@@ -115,6 +115,68 @@ ln -s "$proj" "$tmp/link proj"
 run_hook "$(jq -c --arg d "$tmp/link proj" --arg f "$proj/tests/e2e/a.spec.ts" \
   '{tool_name:"Write",tool_input:{file_path:$f,content:"x"},cwd:$d}' <<<'{}')"
 assert_eq 2 "$RC" "physical path under symlinked cwd blocked"
+
+echo "project root: cwd is a subdirectory"
+file_json() { # tool path cwd
+  jq -cn --arg t "$1" --arg f "$2" --arg d "$3" '{tool_name:$t,tool_input:{file_path:$f},cwd:$d}'
+}
+root_probe() { # code msg json [CLAUDE_PROJECT_DIR]
+  local rc
+  rc="$(printf '%s' "$3" | CLAUDE_PROJECT_DIR="$4" /bin/bash "$hook" >/dev/null 2>&1; echo $?)"
+  assert_eq "$1" "$rc" "$2"
+}
+sub="$proj/src"
+root_probe 2 "env root: Write ../tests/e2e from src" "$(file_json Write ../tests/e2e/x.spec.ts "$sub")" "$proj"
+root_probe 2 "env root: Write abs e2e from src" "$(file_json Write "$proj/tests/e2e/x.spec.ts" "$sub")" "$proj"
+root_probe 2 "env root: Edit abs workflow from src" "$(file_json Edit "$proj/.github/workflows/ci.yml" "$sub")" "$proj"
+root_probe 0 "env root: Write src file from src" "$(file_json Write "$sub/app.js" "$sub")" "$proj"
+root_probe 2 "env root: bash sed ../tests/e2e from src" "$(bash_json "sed -i '' s/a/b/ '$proj/tests/e2e/a.spec.ts'" "$sub")" "$proj"
+root_probe 2 "env root: bash rm -rf .. from src" "$(bash_json "rm -rf ..; true" "$sub")" "$proj"
+gproj="$tmp/git proj"
+mkdir -p "$gproj/src" "$gproj/.github/workflows"
+git -C "$gproj" init -q
+root_probe 2 "git root: Write ../.github/workflows from src" "$(file_json Write ../.github/workflows/ci.yml "$gproj/src")" ""
+root_probe 2 "git root: Write abs playwright.config from src" "$(file_json Write "$gproj/playwright.config.ts" "$gproj/src")" ""
+root_probe 0 "git root: Write src file" "$(file_json Write "$gproj/src/a.js" "$gproj/src")" ""
+root_probe 2 "cwd still checked: Write tests/e2e under subdir cwd" "$(file_json Write tests/e2e/x.ts "$sub")" "$proj"
+
+echo "tool-mediated rewrites"
+expect_bash 2 "npx playwright test --update-snapshots"
+expect_bash 2 "npx playwright test -u"
+expect_bash 2 "npx playwright test --update-snapshots=all"
+expect_bash 2 "npx prettier -w ."
+expect_bash 2 "npx prettier -w tests/e2e"
+expect_bash 2 "npx playwright codegen -o tests/e2e/new.spec.ts http://localhost:3000"
+expect_bash 2 "npx playwright codegen --output tests/e2e/new.spec.ts"
+expect_bash 2 "npx playwright codegen --output=tests/e2e/new.spec.ts"
+expect_bash 2 "sed --in-place=.bak s/a/b/ tests/e2e/a.spec.ts"
+expect_bash 2 "ditto /tmp/x tests/e2e"
+expect_bash 0 "npx prettier -w src"
+expect_bash 0 "npx prettier --check ."
+expect_bash 0 "npx playwright test --reporter=list"
+expect_bash 0 "curl -o /tmp/out.html http://localhost:3000"
+
+echo "pathless git / patch rewrites (reserved for the lead)"
+expect_lead() { # command
+  run_hook "$(bash_json "$1")"
+  assert_eq 2 "$RC" "lead-only [$1] exit"
+  case "$ERR" in
+    *"reserved for the lead"*) assert_eq 1 1 "lead-only [$1] stderr" ;;
+    *) assert_eq "...reserved for the lead..." "$ERR" "lead-only [$1] stderr" ;;
+  esac
+}
+for c in "git reset --hard HEAD~1" "git checkout main" "git clean -fdx" "git stash" \
+  "git stash pop" "git stash apply" "git apply x.patch" "patch -p1 < x.patch" \
+  "git am < x.mbox" "git merge main" "git pull" "git rebase main" "git revert HEAD" \
+  "git cherry-pick abc123" "git switch -f main" "git switch --discard-changes main" \
+  "git restore src/app.js" "git -C src reset --hard" "npm test && git stash"; do
+  expect_lead "$c"
+done
+for c in "git status" "git diff" "git log --oneline" "git add src/app.js" \
+  "git commit -m 'fix: patch the reset button'" "git switch -c feature" "git stash list" \
+  "git reset HEAD src/app.js" "git show HEAD:tests/e2e/a.spec.ts"; do
+  expect_bash 0 "$c"
+done
 
 echo "bad input fails closed"
 run_hook "not json"

@@ -130,19 +130,22 @@ pt_touches() {
   return 1
 }
 
-# Relative forms of absolute path $1 against the project: logical and physical.
-# Echoes one per line (may be empty if outside the project).
+# Relative forms of absolute path $1 against the project root and the cwd,
+# logical and physical. Echoes one per line (empty when outside that root).
 pt_rel_forms() {
-  local abs="$1" dir base phys
-  pt_rel "$abs" "$PT_CWD"; echo
-  [ "$PT_CWD_PHYS" != "$PT_CWD" ] && { pt_rel "$abs" "$PT_CWD_PHYS"; echo; }
+  local abs="$1" dir base phys r
+  for r in "$PT_ROOT" "$PT_ROOT_PHYS" "$PT_CWD" "$PT_CWD_PHYS"; do
+    pt_rel "$abs" "$r"; echo
+  done
   # Resolve symlinks in the existing parent directory.
   dir="$abs"
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir="${dir%/*}"; done
   [ -n "$dir" ] || dir=/
   phys="$(cd "$dir" 2>/dev/null && pwd -P)" || return 0
   base="${abs#"$dir"}"
-  pt_rel "$(pt_normalize "$phys$base")" "$PT_CWD_PHYS"; echo
+  phys="$(pt_normalize "$phys$base")"
+  pt_rel "$phys" "$PT_ROOT_PHYS"; echo
+  pt_rel "$phys" "$PT_CWD_PHYS"; echo
 }
 
 pt_block() {
@@ -150,9 +153,14 @@ pt_block() {
   exit 2
 }
 
+pt_block_lead() {
+  echo "pt: \`$1\` is reserved for the lead: commands that rewrite history or the working tree (git reset --hard/checkout/restore/clean/stash/apply/am/merge/pull/rebase/revert/cherry-pick/switch -f, patch) are not allowed for this role. Ask the lead." >&2
+  exit 2
+}
+
 # --- write-form detection for Bash commands ---------------------------------
 pt_has_write_form() {
-  local cmd="$1" t has_sed=0 has_git=0 inplace=0 gitw=0
+  local cmd="$1" t has_sed=0 has_git=0 inplace=0 gitw=0 has_prettier=0 short_w=0
   # Drop harmless redirections before looking for `>`.
   cmd="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s/&?[0-9]*>>?[[:space:]]*\/dev\/null//g')"
   case "$cmd" in *">"*) return 0 ;; esac
@@ -165,15 +173,19 @@ pt_has_write_form() {
         python | python2 | python3 | node | deno | bun | perl | ruby | php | \
         tar | unzip | curl | wget | -delete | --write | --fix | inplace | --in-place)
         set +f; return 0 ;;
+      ditto | --in-place=*) set +f; return 0 ;;
       sed | gsed) has_sed=1 ;;
+      prettier) has_prettier=1 ;;
       git) has_git=1 ;;
       checkout | restore | rm | mv | apply | reset | stash | clean | am | cherry-pick | revert | switch) gitw=1 ;;
       -i* | -[a-zA-Z]*i*) inplace=1 ;;
     esac
+    case "$t" in -w | -[a-zA-Z]*w*) short_w=1 ;; esac
   done
   set +f
   [ "$has_sed" = 1 ] && [ "$inplace" = 1 ] && return 0
   [ "$has_git" = 1 ] && [ "$gitw" = 1 ] && return 0
+  [ "$has_prettier" = 1 ] && [ "$short_w" = 1 ] && return 0
   return 1
 }
 
@@ -188,38 +200,140 @@ pt_bash_tokens() {
     | tr ';|&()<>={},`\t' '\n\n\n\n\n\n\n\n\n\n\n\n'
 }
 
-# Echo the first token of the command that touches a protected path.
-pt_bash_protected_token() {
-  local cmd="$1" t abs rel s
-  while IFS= read -r t; do
-    [ -n "$t" ] || continue
-    abs="$(pt_abs "$t" "$PT_CWD")"
-    # An ancestor of the project (e.g. `..`, `/`) contains every protected path.
-    if [ "${PT_CWD#"$abs"/}" != "$PT_CWD" ] || [ "$abs" = / ]; then
-      printf '%s' "$t"; return 0
-    fi
-    # The token as a project path (also with leading ./ and ../ dropped, since
-    # an earlier `cd` may have moved the shell; we do not track cd).
-    s="$t"
-    while :; do
-      case "$s" in ./*) s="${s#./}" ;; ../*) s="${s#../}" ;; *) break ;; esac
-    done
-    while IFS= read -r rel; do
-      if pt_touches "$rel" "$PT_LIST"; then printf '%s' "$t"; return 0; fi
-    done <<EOF
+# pt_token_touches <token>: 0 if the token names a protected path, a parent of
+# one, or an ancestor of the project root / cwd.
+pt_token_touches() {
+  local t="$1" abs rel s
+  [ -n "$t" ] || return 1
+  abs="$(pt_abs "$t" "$PT_CWD")"
+  # An ancestor of the project (e.g. `..`, `/`) contains every protected path.
+  if [ "$abs" = / ] || [ "${PT_CWD#"$abs"/}" != "$PT_CWD" ] || [ "${PT_ROOT#"$abs"/}" != "$PT_ROOT" ]; then
+    return 0
+  fi
+  # The token as a project path (also with leading ./ and ../ dropped, since
+  # an earlier `cd` may have moved the shell; we do not track cd).
+  s="$t"
+  while :; do
+    case "$s" in ./*) s="${s#./}" ;; ../*) s="${s#../}" ;; *) break ;; esac
+  done
+  while IFS= read -r rel; do
+    pt_touches "$rel" "$PT_LIST" && return 0
+  done <<EOF
 $(pt_rel_forms "$abs")
 $s
 EOF
-    # Any tail of the token that is itself a protected path, e.g.
-    # `other/dir/tests/e2e/x` or a quoted path whose head we could not place.
-    s="$t"
-    while [ "${s#*/}" != "$s" ]; do
-      s="${s#*/}"
-      if pt_match "$s" "$PT_LIST"; then printf '%s' "$t"; return 0; fi
-    done
+  # Any tail of the token that is itself a protected path, e.g.
+  # `other/dir/tests/e2e/x` or a quoted path whose head we could not place.
+  s="$t"
+  while [ "${s#*/}" != "$s" ]; do
+    s="${s#*/}"
+    pt_match "$s" "$PT_LIST" && return 0
+  done
+  return 1
+}
+
+# Echo the first token of the command that touches a protected path.
+pt_bash_protected_token() {
+  local t
+  while IFS= read -r t; do
+    if pt_token_touches "$t"; then printf '%s' "$t"; return 0; fi
   done <<EOF
-$(pt_bash_tokens "$cmd")
+$(pt_bash_tokens "$1")
 EOF
+  return 1
+}
+
+# Command words, quotes and backslashes removed, one per line; shell
+# separators (; | & ( ) newline) become a lone ";" so segments can be told apart.
+pt_bash_words() {
+  printf '%s' "$1" | tr -d '"\047\\' | sed -E 's/(\|\||&&|[;|&()`])/ ; /g' | tr ' \t\n' '\n\n\n' | grep -v '^$'
+}
+
+# Tools that rewrite protected artefacts without naming them as plain paths.
+# Echoes a description and returns 0 when one is found.
+pt_bash_tool_rewrite() {
+  local w prev="" has_pw=0 upd=0 val
+  while IFS= read -r w; do
+    case "$w" in
+      */playwright | playwright | @playwright/test) has_pw=1 ;;
+      -u | --update-snapshots | --update-snapshots=*) upd=1 ;;
+    esac
+    # -o/--output next to (or attached to) a protected path.
+    case "$prev" in
+      -o | -O | --output | --out | --outfile | --out-file | --output-file | --outdir | --out-dir)
+        if pt_token_touches "$w"; then printf '%s' "$prev $w"; return 0; fi ;;
+    esac
+    case "$w" in
+      --output=* | --out=* | --outfile=* | --out-file=* | --output-file=* | --outdir=* | --out-dir=*)
+        val="${w#*=}"
+        if pt_token_touches "$val"; then printf '%s' "$w"; return 0; fi ;;
+      -o?*)
+        val="${w#-o}"
+        case "$val" in */* | .*) if pt_token_touches "$val"; then printf '%s' "$w"; return 0; fi ;; esac ;;
+    esac
+    [ "$w" = ";" ] && { [ "$has_pw" = 1 ] && [ "$upd" = 1 ] && break; has_pw=0; upd=0; }
+    prev="$w"
+  done <<EOF
+$(pt_bash_words "$1")
+EOF
+  if [ "$has_pw" = 1 ] && [ "$upd" = 1 ]; then
+    printf 'playwright --update-snapshots (e2e snapshots, tests/e2e/**)'; return 0
+  fi
+  return 1
+}
+
+# History / working-tree rewriting commands reserved for the lead, path or not.
+# Echoes the offending command and returns 0 when found.
+pt_bash_lead_only() {
+  local w state=start sub="" args="" skip=0
+  # state: start (looking for command word), git (after `git`, skipping
+  # global options), sub (collecting the git subcommand's args), other.
+  while IFS= read -r w; do
+    if [ "$w" = ";" ]; then
+      pt_git_reserved "$sub" "$args" && { printf 'git %s%s' "$sub" "$args"; return 0; }
+      state=start; sub=""; args=""; skip=0
+      continue
+    fi
+    case "$state" in
+      start)
+        case "${w##*/}" in
+          sudo | env | command | exec | nohup | time | xargs | nice | -c | -*) ;;
+          bash | sh | zsh | dash) ;;
+          *=*) ;;
+          git) state=git ;;
+          patch) printf 'patch'; return 0 ;;
+          *) state=other ;;
+        esac ;;
+      git)
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$w" in
+          -C | -c | --git-dir | --work-tree | --namespace) skip=1 ;;
+          -*) ;;
+          *) sub="$w"; state=sub ;;
+        esac ;;
+      sub) args="$args $w" ;;
+      other) [ "${w##*/}" = git ] && state=git ;;
+    esac
+  done <<EOF
+$(pt_bash_words "$1")
+EOF
+  pt_git_reserved "$sub" "$args" && { printf 'git %s%s' "$sub" "$args"; return 0; }
+  return 1
+}
+
+# pt_git_reserved <subcommand> <args>: 0 if this git invocation is lead-only.
+pt_git_reserved() {
+  local sub="$1" args=" $2 " first
+  case "$sub" in
+    checkout | restore | clean | apply | am | merge | pull | rebase | revert | cherry-pick) return 0 ;;
+    reset)
+      case "$args" in *" --hard "* | *" --merge "* | *" --keep "*) return 0 ;; esac ;;
+    stash)
+      first="${2# }"; first="${first%% *}"
+      case "$first" in list | show) ;; *) return 0 ;; esac ;;
+    switch)
+      case "$args" in *" -f "* | *" --force "* | *" --discard-changes "*) return 0 ;; esac ;;
+  esac
   return 1
 }
 
@@ -236,6 +350,13 @@ pt_main() {
   [ -n "$PT_CWD" ] || PT_CWD="$PWD"
   PT_CWD="$(pt_normalize "$PT_CWD")"
   PT_CWD_PHYS="$(cd "$PT_CWD" 2>/dev/null && pwd -P)" || PT_CWD_PHYS="$PT_CWD"
+  # Project root: $CLAUDE_PROJECT_DIR, else the git top level, else cwd.
+  # Protected globs are checked against both the root and the cwd.
+  PT_ROOT="${CLAUDE_PROJECT_DIR:-}"
+  [ -n "$PT_ROOT" ] || PT_ROOT="$(git -C "$PT_CWD" rev-parse --show-toplevel 2>/dev/null)"
+  [ -n "$PT_ROOT" ] || PT_ROOT="$PT_CWD"
+  PT_ROOT="$(pt_normalize "$PT_ROOT")"
+  PT_ROOT_PHYS="$(cd "$PT_ROOT" 2>/dev/null && pwd -P)" || PT_ROOT_PHYS="$PT_ROOT"
   PT_LIST="${PT_PROTECT:-$PT_DEFAULT_PROTECT}"
 
   case "$tool" in
@@ -252,8 +373,11 @@ EOF
     Bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       [ -n "$cmd" ] || exit 0
-      pt_has_write_form "$cmd" || exit 0
-      hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
+      if pt_has_write_form "$cmd"; then
+        hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
+      fi
+      hit="$(pt_bash_tool_rewrite "$cmd")" && pt_block "$hit"
+      hit="$(pt_bash_lead_only "$cmd")" && pt_block_lead "$hit"
       ;;
   esac
   exit 0
