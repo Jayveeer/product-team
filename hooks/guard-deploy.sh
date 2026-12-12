@@ -193,7 +193,8 @@ gd_main() {
 
   # Deploy-hook / GitHub API URLs, wherever they appear (lower-cased, quotes removed).
   local flat
-  flat="$(printf '%s' "$cmd" | tr -d '"\047\\' | tr '[:upper:]' '[:lower:]')"
+  local bsnl=$'\\\n'
+  flat="$(printf '%s' "${cmd//"$bsnl"/}" | tr -d '"\047\\' | tr '[:upper:]' '[:lower:]')"
   case "$flat" in
     *api.render.com/deploy* | *api.vercel.com/v1/integrations/deploy* | *api.netlify.com/build_hooks*)
       gd_block "deploy hook URL" ;;

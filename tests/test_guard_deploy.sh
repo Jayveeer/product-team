@@ -133,6 +133,10 @@ blocked 'npx firebase-tools deploy'
 blocked 'ntl deploy --prod'
 blocked 'vercel alias set my-deploy.vercel.app example.com'
 blocked 'npx gh-pages -d dist'
+blocked "curl -X POST https://api.render.com/de\\
+ploy/x"
+blocked "curl -X PUT https://api.github.com/repos/o/r/pulls/3/mer\\
+ge"
 allowed 'git push origin @' "$onpt"
 echo "-- non-Bash and bad input"
 out="$(printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"/x"},"cwd":"/"}' | /bin/bash "$hook" 2>&1)"
