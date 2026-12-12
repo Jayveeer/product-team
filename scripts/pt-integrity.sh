@@ -7,14 +7,16 @@
 # The snapshot is written twice: .product-team/integrity.sha256 (for people)
 # and a lead-only copy outside the project,
 # $HOME/.product-team-runs/<sha256 of the absolute project root>/integrity.sha256.
-# verify uses the outside copy; only if it is missing does it fall back to the
-# in-project file, with a warning on stderr. hooks/protect-paths.sh blocks
-# roles from running `snapshot`.
+# verify uses the outside copy. If it is missing, verify exits 3 ("not
+# verified") unless PT_INTEGRITY_ALLOW_FALLBACK=1, which falls back to the
+# in-project file with a warning on stderr. hooks/protect-paths.sh blocks
+# roles from running `snapshot` and from writing ~/.product-team-runs.
 # Env:   PT_PROTECT  colon-separated globs relative to the project, same meaning
 #                    and default as in hooks/protect-paths.sh (`**` crosses
 #                    directories, `*` and `?` stay within one).
 # Exit:  0 ok / unchanged; 1 verify found changes (lines "changed: <path>",
-#        "added: <path>", "removed: <path>" on stdout); 2 usage or setup error.
+#        "added: <path>", "removed: <path>" on stdout); 2 usage or setup error
+#        (no snapshot anywhere); 3 lead-only copy missing, not verified.
 #
 # Files the hooks and lead legitimately rewrite during a run are not
 # fingerprinted: .product-team/{state.json,.green-attempts,integrity.sha256,
@@ -114,9 +116,12 @@ case "$cmd" in
   verify)
     if [ -f "$lead" ]; then
       base="$lead"
-    elif [ -f "$snap" ]; then
+    elif [ "${PT_INTEGRITY_ALLOW_FALLBACK:-}" = 1 ] && [ -f "$snap" ]; then
       echo "pt-integrity: warning: lead-only copy $lead missing; using in-project $snap, which a role could have rewritten" >&2
       base="$snap"
+    elif [ -f "$snap" ]; then
+      echo "pt: lead-only fingerprint missing — not verified ($lead). Re-snapshot only after checking protected files by hand, or set PT_INTEGRITY_ALLOW_FALLBACK=1 to compare against the in-project copy." >&2
+      exit 3
     else
       die "no snapshot at $lead or $snap; the lead runs: pt-integrity.sh snapshot <project>"
     fi

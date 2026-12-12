@@ -201,6 +201,27 @@ done
 expect_bash 0 "bash ~/product-team/scripts/pt-integrity.sh verify ."
 expect_bash 0 "npm test && bash scripts/pt-integrity.sh verify \"$proj\""
 
+echo "lead-only fingerprint copy (~/.product-team-runs)"
+for c in "rm -rf ~/.product-team-runs" "rm -rf \$HOME/.product-team-runs" "rm -rf \"\$HOME/.product-team-runs\"" \
+  "rm -rf /Users/x/.product-team-runs" "echo x > ~/.product-team-runs/abc/integrity.sha256" \
+  "cp /tmp/forged ~/.product-team-runs/abc/integrity.sha256" "mv /tmp/forged \${HOME}/.product-team-runs/abc/integrity.sha256" \
+  "sed -i '' 1d ~/.product-team-runs/abc/integrity.sha256" "tee ~/.product-team-runs/abc/integrity.sha256 < /tmp/f" \
+  "truncate -s0 ~/.product-team-runs/abc/integrity.sha256" "ln -sfn /tmp/x ~/.product-team-runs/abc" \
+  "cd ~ && rm -rf .product-team-runs" "rm -rf ~/.product-team-r*" "rm -rf ~" "rm -rf \$HOME"; do
+  expect_bash 2 "$c"
+done
+expect_bash 0 "cat ~/.product-team-runs/abc/integrity.sha256"
+expect_bash 0 "ls -la \$HOME/.product-team-runs"
+for t in Write Edit MultiEdit; do
+  for f in "$HOME/.product-team-runs/abc/integrity.sha256" "~/.product-team-runs/abc/integrity.sha256" \
+    "/Users/x/.product-team-runs/abc/integrity.sha256"; do
+    run_hook "$(jq -nc --arg t "$t" --arg f "$f" --arg d "$proj" '{tool_name:$t,tool_input:{file_path:$f},cwd:$d}')"
+    assert_eq 2 "$RC" "$t $f blocked"
+  done
+done
+run_hook "$(jq -nc --arg d "$proj" '{tool_name:"Read",tool_input:{file_path:"~/.product-team-runs/abc/integrity.sha256"},cwd:$d}')"
+assert_eq 0 "$RC" "Read of fingerprint copy allowed"
+
 echo "bad input fails closed"
 run_hook "not json"
 assert_eq 2 "$RC" "unparseable input blocked"

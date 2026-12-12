@@ -346,6 +346,37 @@ pt_bash_integrity_snapshot() {
   return 1
 }
 
+# The lead-only fingerprint copy (~/.product-team-runs, see
+# scripts/pt-integrity.sh) is protected wherever it is named: its name in any
+# path form, a wildcard that could expand to it, or a bare home dir token.
+PT_RUNS=.product-team-runs
+pt_runs_token() {
+  local seg pre IFS=/
+  case "$1" in
+    *"$PT_RUNS"*) return 0 ;;
+    "~" | "~/" | '$HOME' | '$HOME/' | '${HOME}' | '${HOME}/' | "$HOME" | "$HOME/") return 0 ;;
+  esac
+  set -f
+  for seg in $1; do
+    case "$seg" in
+      .*[*?[]*)
+        pre="${seg%%[*?[]*}"
+        case "$PT_RUNS" in "$pre"*) set +f; return 0 ;; esac ;;
+    esac
+  done
+  set +f
+  return 1
+}
+pt_bash_runs_hit() {
+  local t
+  set -f
+  for t in $(printf '%s' "$1" | tr ';|&()<>{}`"\\\047\t\n' '                '); do
+    pt_runs_token "$t" && { set +f; printf '%s' "$t"; return 0; }
+  done
+  set +f
+  return 1
+}
+
 # --- main -------------------------------------------------------------------
 pt_main() {
   local input tool path cmd hit abs rel
@@ -373,6 +404,7 @@ pt_main() {
       path="$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')"
       [ -n "$path" ] || exit 0
       abs="$(pt_abs "$path" "$PT_CWD")"
+      case "$abs/" in */"$PT_RUNS"/*) pt_block "$path" ;; esac
       while IFS= read -r rel; do
         pt_match "$rel" "$PT_LIST" && pt_block "$path"
       done <<EOF
@@ -388,6 +420,7 @@ EOF
       fi
       if pt_has_write_form "$cmd"; then
         hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
+        hit="$(pt_bash_runs_hit "$cmd")" && pt_block "$hit"
       fi
       hit="$(pt_bash_tool_rewrite "$cmd")" && pt_block "$hit"
       hit="$(pt_bash_lead_only "$cmd")" && pt_block_lead "$hit"

@@ -7,7 +7,7 @@ Per-project files kept by the lead (the main session running `/product-team`):
 | `state.json` | lead; `require-green.sh` sets `.green` | schema below; resume reads `stage` |
 | `spec.md` | pt-planner | approved at Gate 1; protected |
 | `checks.sh` | lead (optional) | if present, the only check `require-green.sh` runs; protected |
-| `integrity.sha256` | `scripts/pt-integrity.sh snapshot` (lead only; the hook blocks roles) | after pt-qa `write-tests`; `verify` after each builder phase. Readable copy only: `snapshot` also writes the copy `verify` trusts to `$HOME/.product-team-runs/<sha256 of the absolute project root>/integrity.sha256`, outside the project. `verify` falls back to this in-project file (with a warning) only if that copy is missing |
+| `integrity.sha256` | `scripts/pt-integrity.sh snapshot` (lead only; the hook blocks roles) | after pt-qa `write-tests`; `verify` after each builder phase. Readable copy only: `snapshot` also writes the copy `verify` trusts to `$HOME/.product-team-runs/<sha256 of the absolute project root>/integrity.sha256`, outside the project. If that copy is missing, `verify` exits 3 ("not verified"). It falls back to this in-project file, with a warning, only when `PT_INTEGRITY_ALLOW_FALLBACK=1` is set. The hook blocks roles from writing `~/.product-team-runs`. **The lead treats any non-zero `verify` exit (1 changed, 2 error, 3 not verified) as not verified** |
 | `.green-attempts` | `require-green.sh` | consecutive blocked stops (max 5) |
 | `report.md` | lead | final report, template below |
 
