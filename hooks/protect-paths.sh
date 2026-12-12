@@ -458,7 +458,7 @@ pt_allow_candidate() {
 
 # Words of a command for the allow-only check, one per line: quotes removed
 # (a quoted string stays one word: its spaces and shell operators are
-# stored as control chars \016-\032, see pt_unprotect), harmless
+# stored as control chars \016-\033, newline included; see pt_unprotect), harmless
 # redirections dropped, each redirection a lone ">", separators a lone ";".
 pt_bash_wwords() {
   printf '%s' "$1" | awk 'BEGIN { SP = " \t>;|&()`<{}," }
@@ -470,7 +470,8 @@ pt_bash_wwords() {
         else if ((k = index(SP, c)) > 0) c = sprintf("%c", k + 13)
         out = out c
       }
-      print out }' | tr '\n' ';' \
+      # A newline inside quotes stays in the word (\033); outside it separates.
+      if (q == "") print out; else printf "%s%c", out, 27 }' | tr '\n' ';' \
     | sed -E 's/[0-9]*>&[0-9-]+//g; s/&?[0-9]*>>?[[:space:]]*\/dev\/null//g' \
     | tr -d '"\047\\' \
     | sed -E 's/[0-9]*>>?/ > /g; s/(\|\||&&|[;|&()`<{},])/ ; /g' \
@@ -481,7 +482,7 @@ pt_bash_wwords() {
 # at/above its root) but outside PT_ALLOW_ONLY. Paths outside the project
 # (e.g. /tmp) are allowed.
 pt_unprotect() {
-  printf '%s' "$1" | tr '\016\017\020\021\022\023\024\025\026\027\030\031\032' ' \t>;|&()`<{},'
+  printf '%s' "$1" | tr '\016\017\020\021\022\023\024\025\026\027\030\031\032\033' ' \t>;|&()`<{},\n'
 }
 
 pt_bash_outside_allow() {

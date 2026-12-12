@@ -276,6 +276,18 @@ for c in "echo x > a.js" "echo hi >notes.txt" "touch newfile" "node -e \"require
   "sh -c \"cd /tmp && echo x\" > out.txt" "eval \"echo hi > src/a.js\""; do
   env_probe 2 "empty allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY="
 done
+nl='
+'
+for c in "node -e \"${nl}require('fs').writeFileSync('src/a.js','x')\"" \
+  "python3 -c \"${nl}open('src/a.js','w').write('x')\"" \
+  "node -e \"const fs = require('fs');${nl}fs.writeFileSync('src/a.js', 'x')${nl}\" && echo done"; do
+  env_probe 2 "empty allow-only: multi-line bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY="
+done
+for c in "node -e \"${nl}console.log(1)${nl}\"" "python3 -c \"${nl}print(1)\" > /tmp/p.txt" \
+  "git diff main...HEAD${nl}git log main..HEAD > /tmp/x"; do
+  env_probe 0 "empty allow-only: multi-line bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY="
+done
+env_probe 2 "empty allow-only: second line write blocked" "$(bash_json "npm test${nl}echo x > src/a.js")" "PT_ALLOW_ONLY="
 for c in "python3 -m http.server 4173" "python3 -m http.server 4173 --directory tests/e2e" \
   "cp /tmp/x \"$proj/tests/e2e/a.spec.ts\"" "node -e \"console.log(1)\" > /tmp/n.txt"; do
   env_probe 0 "allow-only qa: bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY=$QA_ALLOW"
