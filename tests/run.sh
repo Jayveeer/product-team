@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Runs every tests/test_*.sh; prints PASS/FAIL per test; non-zero on any failure.
+# Runs every tests/test_*.sh and tests/bench_test.sh; prints PASS/FAIL per test; non-zero on any failure.
 here="$(cd "$(dirname "$0")" && pwd)"
 failed=0
 count=0
-for t in "$here"/test_*.sh; do
+for t in "$here"/test_*.sh "$here"/bench_test.sh; do
   [ -e "$t" ] || continue
   count=$((count + 1))
   name="$(basename "$t")"
