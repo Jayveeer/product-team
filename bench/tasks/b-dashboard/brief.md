@@ -32,21 +32,24 @@ Each order has:
 Four figures, always for the orders currently showing (so they change when I
 filter):
 
-1. **Orders** – how many orders are showing.
+1. **Orders** – how many orders are showing, as a plain number (e.g. "60";
+   "0" when nothing matches).
 2. **Revenue** – the total of the **Paid** orders only (Pending, Refunded and
-   Cancelled don't count).
-3. **Average sale** – Revenue divided by the number of Paid orders. If there
-   are no Paid orders showing, show "—" instead of a number.
-4. **Awaiting payment** – how many Pending orders, and their total, e.g.
-   "3 orders · $185.00".
+   Cancelled don't count), e.g. "$4,321.50" ("$0.00" if none).
+3. **Average sale** – Revenue divided by the number of Paid orders, in dollars
+   and cents (rounded to the nearest cent, e.g. "$96.03"). If there are no
+   Paid orders showing, show "—" instead of a number.
+4. **Awaiting payment** – how many Pending orders, and their total, written
+   exactly like this: "3 orders · $185.00", "1 order · $42.50", and
+   "0 orders · $0.00" when there are none.
 
 ### Filters
 
 - **Status**: All (default), Paid, Pending, Refunded, Cancelled
 - **Category**: All (default), Cakes, Bread, Pastries, Catering
 - **From** and **To** dates (both optional, and both days included). If From
-  is after To, tell me ("The From date must be on or before the To date") and
-  don't show any orders until I fix it.
+  is after To, tell me ("The From date must be on or before the To date.") and
+  don't show any orders until I fix it (the summary then shows 0 orders).
 - **Search** box that finds orders by customer name – any part of the name,
   capitals don't matter.
 - All the filters work together (e.g. Paid + Cakes + a date range).
@@ -56,13 +59,18 @@ filter):
 
 Columns: Order, Date, Customer, Category, Status, Amount.
 
-- Start with the newest orders at the top. Orders on the same date: the higher
+- Start with the newest orders at the top (sorted by Date, newest first, and
+  shown that way on the Date heading). Orders on the same date: the higher
   order number first.
 - I can click the **Date**, **Customer** and **Amount** column headings to
   sort by that column; clicking the same heading again reverses the order.
-  Make it obvious which column it's sorted by and which way.
-- When two orders tie on the column I sorted by, keep them in a sensible
-  stable order (higher order number first).
+  Make it obvious which column it's sorted by and which way – and people
+  using screen readers should be told which column is sorted and which way
+  too. Clicking a new heading sorts Customer A to Z, Amount smallest to
+  largest, and Date newest first. Because the page opens sorted by Date
+  (newest first), clicking Date straight away switches to oldest first.
+- When two orders tie on the column I sorted by, put the higher order number
+  first, whichever way the column is sorted.
 - Show money like `$1,234.50` (always two decimals, so a free order is
   `$0.00`) and dates like `3 Oct 2026`.
 - Missing emails or notes shouldn't break anything or show "undefined".
@@ -72,7 +80,7 @@ Columns: Order, Date, Customer, Category, Status, Amount.
 
 - If no orders match the filters, show "No orders match these filters." with
   a Clear filters button, instead of an empty table.
-- While the file is loading, show that it's loading.
+- While the file is loading, show "Loading orders…".
 - If the file can't be loaded or isn't valid, show "Sorry, we couldn't load
   the orders. Please refresh the page to try again." – not a blank page.
 
