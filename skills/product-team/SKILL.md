@@ -23,10 +23,14 @@ step 1.
 - You never edit app source or tests yourself, never weaken a test, and never
   mark a PRD item `pass` without the command output that proves it. You may
   write only: `.product-team/state.json`, `.product-team/report.md`,
-  `.product-team/checks.sh`, `.gitignore`/`.git/info/exclude`, a minimal
+  `.product-team/checks.sh`, `.gitignore`, a minimal
   `package.json`, and (after the user's yes) a CI workflow.
 - **Gates** use AskUserQuestion, except in bench mode (below). Production
   deploy is run only by you, only after Gate 2 approval. No agent deploys.
+- Every dispatch prompt says: "Your working dir is the project root. Use
+  relative paths in Bash; do not pass the absolute project path as an
+  argument (e.g. `--directory <root>`, `rm <root>`): the guard hook treats the
+  root as containing protected files. Scratch files go in /tmp."
 - One agent at a time; wait for its result before the next step. Keep each
   agent's id: fix rounds continue the same agent with SendMessage.
 - Update `state.json` at every stage (jq to a temp file + `mv`, never rewrite
@@ -94,10 +98,17 @@ Run from the project root (this session's folder). In order:
      existing site. `git switch -c "pt/<slug>"`; if that branch already exists,
      ask the user (bench mode: stop). The base for diffs is the branch you
      started from (normally `main`); use it wherever agents say "base".
-5. `mkdir -p .product-team`; keep run files out of git:
-   ```sh
-   printf '%s\n' .product-team/state.json .product-team/.green-attempts '.product-team/.state.*' \
-     .product-team/integrity.sha256 node_modules/ test-results/ playwright-report/ >>.git/info/exclude
+5. `mkdir -p .product-team`; keep run files out of git by appending the
+   lines missing from `.gitignore` (Claude Code blocks writes inside `.git/`,
+   so not `.git/info/exclude`), then commit it ("ignore product-team run files"):
+   ```
+   .product-team/state.json
+   .product-team/.green-attempts
+   .product-team/.state.*
+   .product-team/integrity.sha256
+   node_modules/
+   test-results/
+   playwright-report/
    ```
    Create `state.json` if missing: `slug`, `branch`, `stage: "preflight"`,
    `round: 0`, both gates `{approved:false, at:null}` (preview also
@@ -237,7 +248,7 @@ gives 200. Stop servers you started (by PID) when the step ends.
 ## Step 8 — Release (stages `preview`, `gate2`, `deploy`, `postdeploy`)
 
 1. `git status --porcelain` must be empty (run files are in
-   `.git/info/exclude`; commit anything else first). `pt-release` mode `preview`; ask it to leave the server running
+   `.gitignore`; commit anything else first). `pt-release` mode `preview`; ask it to leave the server running
    for Gate 2. Record PRD-12 preview part, `gates.preview.url`.
 2. **Gate 2.** Show the preview URL and the full PRD table (13 rows: result
    + evidence) and open Minor findings. AskUserQuestion "Approve production
