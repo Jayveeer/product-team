@@ -1,3 +1,6 @@
 bench/results/
 node_modules/
 .superpowers/
+bench/contenders/
+bench/judge/test-results/
+bench/judge/playwright-report/
