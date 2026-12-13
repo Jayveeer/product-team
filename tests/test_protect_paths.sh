@@ -345,6 +345,21 @@ for c in "cat tests/e2e/a.spec.ts" "cat .product-team/spec.md" "grep -rn AC-1 te
 done
 env_probe 0 "deny-read unset: Read src allowed" "$(rj Read src/app.js)" "PT_PROTECT=tests/e2e/**"
 
+echo "cd / git -C to the project root itself is not a write target (smoke run 1)"
+expect_bash 0 "cd \"$proj\" && node -e 'require(\"fs\").writeFileSync(\"package.json\",\"{}\")'"
+expect_bash 0 "cd '$proj' && python3 make.py src/x.png"
+expect_bash 0 "cd \"$proj/\" && curl -s http://localhost:4173/ > /tmp/pt-page.html"
+expect_bash 0 "git -C \"$proj\" add src/a.js && git -C \"$proj\" commit -qm x && node -v"
+expect_bash 0 "cd ${proj// /\\ } && node build.js"
+expect_bash 2 "cd \"$proj\" && rm -rf tests/e2e"
+expect_bash 2 "cd \"$proj\" && rm -rf ."
+expect_bash 2 "cd \"$proj\"/tests/e2e && node gen.js > a.spec.ts"
+expect_bash 2 "cd \"$proj/tests/e2e\" && node gen.js"
+expect_bash 2 "rm -rf \"$proj\""
+expect_bash 2 "cd \"$proj\" && echo x > \"$proj/tests/e2e/a.spec.ts\""
+env_probe 0 "allow-only qa: cd root && node scratch in /tmp" "$(bash_json "cd \"$proj\" && node /tmp/pt-x.cjs > /tmp/pt-out.txt")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
+env_probe 2 "allow-only qa: cd root && write src blocked" "$(bash_json "cd \"$proj\" && echo x > src/a.js")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
+
 echo "bad input fails closed"
 run_hook "not json"
 assert_eq 2 "$RC" "unparseable input blocked"

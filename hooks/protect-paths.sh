@@ -700,6 +700,38 @@ pt_check_read_tools() { # tool input
   return 0
 }
 
+# Drop `cd <root>` and `git -C <root>` where <root> is exactly the project
+# root or the cwd (quoted, escaped or bare, with or without a trailing /).
+# Agents habitually start commands with them; naming the root is not a write
+# target, and relative paths after it resolve as before (both are checked
+# against the root and the cwd). Only an exact match followed by a shell
+# boundary is dropped, so `cd <root>/tests/e2e` or `cd "<root>"/x` still count.
+pt_strip_cd_root() {
+  local cmd="$1" r form pre pat rest next
+  for r in "$PT_ROOT" "$PT_ROOT_PHYS" "$PT_CWD" "$PT_CWD_PHYS"; do
+    [ -n "$r" ] && [ "$r" != / ] || continue
+    for form in "\"$r\"" "\"$r/\"" "'$r'" "'$r/'" "${r// /\\ }" "${r// /\\ }/"; do
+      for pre in "cd " "git -C "; do
+        pat="$pre$form"
+        rest="$cmd"
+        cmd=""
+        while [ "${rest#*"$pat"}" != "$rest" ]; do
+          cmd="$cmd${rest%%"$pat"*}"
+          rest="${rest#*"$pat"}"
+          next="${rest:0:1}"
+          case "$next" in
+            "" | " " | ";" | "&" | "|" | ")" | $'\t' | $'\n')
+              if [ "$pre" = "cd " ]; then cmd="$cmd:"; else cmd="${cmd}git"; fi ;;
+            *) cmd="$cmd$pat" ;;
+          esac
+        done
+        cmd="$cmd$rest"
+      done
+    done
+  done
+  printf '%s' "$cmd"
+}
+
 # --- main -------------------------------------------------------------------
 pt_main() {
   local input tool path cmd hit abs rel
@@ -728,6 +760,7 @@ pt_main() {
     pt_check_read_tools "$tool" "$input"
     if [ "$tool" = Bash ]; then
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
+      cmd="$(pt_strip_cd_root "$cmd")"
       hit="$(pt_bash_read_hit "$cmd")" && pt_block_read "$hit"
     fi
   fi
@@ -748,6 +781,7 @@ EOF
     Bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       [ -n "$cmd" ] || exit 0
+      cmd="$(pt_strip_cd_root "$cmd")"
       if pt_bash_integrity_snapshot "$cmd"; then
         echo "pt: integrity snapshots are lead-only" >&2
         exit 2
