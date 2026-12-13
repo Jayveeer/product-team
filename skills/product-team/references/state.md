@@ -24,9 +24,10 @@ else under the protected globs is.
   "stage": "review:2",
   "round": 1,
   "gates": {
-    "spec":    { "approved": true,  "at": "2026-12-12T10:04:00Z" },
+    "spec":    { "approved": true,  "at": "2026-12-12T10:04:00Z", "approved_by": "user" },
     "preview": { "approved": false, "at": null, "url": null }
   },
+  "snapshot_commit": "4f2c1ab",
   "green": true,
   "prd": { "1": "pass", "2": "pass", "3": "fail", "12": "na" },
   "findings": [
@@ -45,6 +46,8 @@ else under the protected globs is.
 | `round` | integer | fix round within the current review/QA loop, 0–5; at 5 without a clean result → `stage: "stopped"` and report to the user |
 | `gates.spec` | object | Gate 1: `approved` boolean, `at` ISO-8601 UTC or `null` |
 | `gates.preview` | object | Gate 2: `approved`, `at`, `url` (preview URL, or local URL when the host has no previews) |
+| `gates.*.approved_by` | string | `"user"` (AskUserQuestion answer) or `"bench-auto"` (only when `scripts/pt-bench-guard.sh` exited 0) |
+| `snapshot_commit` | string | commit holding the protected files the last `pt-integrity.sh snapshot` fingerprinted; the lead restores tampered files from it |
 | `green` | boolean or absent | written only by `require-green.sh`: `true` when checks pass, `false` after 5 blocked stops; absent = not yet run |
 | `prd` | object | keys `"1"`…`"13"` (items of `production-ready.md`), values `"pass"`, `"fail"`, `"na"`; a missing key = not yet checked. `"na"` only with a matching `PRD-<n> n/a: <reason>` line in the approved spec |
 | `findings` | array | one object per proven finding (unproven ones are dropped, not stored) |
@@ -52,7 +55,8 @@ else under the protected globs is.
 | `findings[].agent` | string | `pt-reviewer`, `pt-security`, `pt-qa` |
 | `findings[].severity` | string | `critical`, `important`, `minor` |
 | `findings[].file`, `.line` | string, integer or null | file:line cited by the finding (`null` for page-level QA findings; put the URL in `file`) |
-| `findings[].status` | string | `open`, `fixed` (re-checked by the finder), `wontfix` (minor only, reason in report), `preexisting` (existing site, untouched part: reported, not fixed) |
+| `findings[].status` | string | `open`, `fixed` (re-checked by the finder), `wontfix` (minor only, reason in report), `preexisting` (existing site, untouched part: reported, not fixed), `dismissed` (builder disputed it with evidence and the lead ruled the finding wrong) |
+| `findings[].dispute` | object or absent | set when pt-builder replied `disputed`: `{ "evidence": "<builder's evidence>", "ruling": "upheld" \| "dismissed", "reason": "<lead's reason>" }`; `upheld` keeps the finding `open` |
 | `cost_notes` | string | free text: token/time notes per stage, for the report and benchmark |
 
 Rules:
