@@ -1,0 +1,551 @@
+[
+  {
+    "id": "ORD-1001",
+    "date": "2026-10-01",
+    "customer": "James MacDonald",
+    "email": "james.macdonald@example.com",
+    "category": "Cakes",
+    "status": "Cancelled",
+    "amount": 38.5,
+    "notes": "Half sourdough, half rye"
+  },
+  {
+    "id": "ORD-1002",
+    "date": "2026-10-01",
+    "customer": "Ella Jones",
+    "email": "ella.jones@example.com",
+    "category": "Cakes",
+    "status": "Pending",
+    "amount": 69.45
+  },
+  {
+    "id": "ORD-1003",
+    "date": "2026-10-03",
+    "customer": "Mia Robinson",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 62.0,
+    "notes": "Candles included please"
+  },
+  {
+    "id": "ORD-1004",
+    "date": "2026-10-04",
+    "customer": "Chloe Taylor",
+    "email": "chloe.taylor@example.com",
+    "category": "Cakes",
+    "status": "Pending",
+    "amount": 113.5,
+    "notes": "Half sourdough, half rye"
+  },
+  {
+    "id": "ORD-1005",
+    "date": "2026-10-04",
+    "customer": "Oscar Lee",
+    "email": "oscar.lee@example.com",
+    "category": "Bread",
+    "status": "Cancelled",
+    "amount": 20.45,
+    "notes": "Deliver to back door"
+  },
+  {
+    "id": "ORD-1006",
+    "date": "2026-10-05",
+    "customer": "Sienna García",
+    "email": "sienna.garcía@example.com",
+    "category": "Bread",
+    "status": "Pending",
+    "amount": 27.5
+  },
+  {
+    "id": "ORD-1007",
+    "date": "2026-10-05",
+    "customer": "Harper Kim",
+    "email": "harper.kim@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 11.95,
+    "notes": "Gluten free if possible"
+  },
+  {
+    "id": "ORD-1008",
+    "date": "2026-10-05",
+    "customer": "Matilda Evans",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 0,
+    "notes": "Free replacement — previous cake damaged"
+  },
+  {
+    "id": "ORD-1009",
+    "date": "2026-10-05",
+    "customer": "Oscar Lee",
+    "email": "oscar.lee@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 135.95,
+    "notes": "Please slice the loaves"
+  },
+  {
+    "id": "ORD-1010",
+    "date": "2026-10-06",
+    "customer": "James MacDonald",
+    "email": "james.macdonald@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 252.45,
+    "notes": "Please slice the loaves"
+  },
+  {
+    "id": "ORD-1011",
+    "date": "2026-10-06",
+    "customer": "Matilda Evans",
+    "email": "matilda.evans@example.com",
+    "category": "Cakes",
+    "status": "Pending",
+    "amount": 100.95
+  },
+  {
+    "id": "ORD-1012",
+    "date": "2026-10-07",
+    "customer": "Grace Kelly",
+    "email": "grace.kelly@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 590.95
+  },
+  {
+    "id": "ORD-1013",
+    "date": "2026-10-08",
+    "customer": "Jack Wilson",
+    "category": "Pastries",
+    "status": "Paid",
+    "amount": 41.0
+  },
+  {
+    "id": "ORD-1014",
+    "date": "2026-10-08",
+    "customer": "Sienna García",
+    "email": "sienna.garcía@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 130.5
+  },
+  {
+    "id": "ORD-1015",
+    "date": "2026-10-08",
+    "customer": "Isla Patel",
+    "email": "isla.patel@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 47.95
+  },
+  {
+    "id": "ORD-1016",
+    "date": "2026-10-15",
+    "customer": "Jacob Hughes",
+    "category": "Catering",
+    "status": "Cancelled",
+    "amount": 301.95
+  },
+  {
+    "id": "ORD-1017",
+    "date": "2026-10-15",
+    "customer": "Lucas Rossi",
+    "email": "lucas.rossi@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 19.0
+  },
+  {
+    "id": "ORD-1018",
+    "date": "2026-10-15",
+    "customer": "Chloe Taylor",
+    "email": "chloe.taylor@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 484.45
+  },
+  {
+    "id": "ORD-1019",
+    "date": "2026-10-18",
+    "customer": "Amelia Brown",
+    "email": "amelia.brown@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 63.5
+  },
+  {
+    "id": "ORD-1020",
+    "date": "2026-10-19",
+    "customer": "Isla Patel",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 7.95
+  },
+  {
+    "id": "ORD-1021",
+    "date": "2026-10-19",
+    "customer": "Ruby Singh",
+    "email": "lucas.rossi@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 117.95,
+    "notes": "Gluten free if possible"
+  },
+  {
+    "id": "ORD-1022",
+    "date": "2026-10-21",
+    "customer": "ruby singh",
+    "email": "noah.thompson@example.com",
+    "category": "Catering",
+    "status": "Pending",
+    "amount": 469.45
+  },
+  {
+    "id": "ORD-1023",
+    "date": "2026-10-22",
+    "customer": "Harper Kim",
+    "category": "Pastries",
+    "status": "Refunded",
+    "amount": 36.95
+  },
+  {
+    "id": "ORD-1024",
+    "date": "2026-10-22",
+    "customer": "Jacob Hughes",
+    "email": "jacob.hughes@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 330.45
+  },
+  {
+    "id": "ORD-1025",
+    "date": "2026-10-26",
+    "customer": "Ava White",
+    "email": "ava.white@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 284.95
+  },
+  {
+    "id": "ORD-1026",
+    "date": "2026-10-26",
+    "customer": "Oscar Lee",
+    "email": "oscar.lee@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 611.45
+  },
+  {
+    "id": "ORD-1027",
+    "date": "2026-10-27",
+    "customer": "Liam O'Connor",
+    "email": "liam.oconnor@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 241.5
+  },
+  {
+    "id": "ORD-1028",
+    "date": "2026-10-28",
+    "customer": "Ella Jones",
+    "email": "ella.jones@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 106.95,
+    "notes": "Gluten free if possible"
+  },
+  {
+    "id": "ORD-1029",
+    "date": "2026-10-29",
+    "customer": "Thomas Clarke",
+    "email": "thomas.clarke@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 6.45
+  },
+  {
+    "id": "ORD-1030",
+    "date": "2026-10-30",
+    "customer": "Charlotte Nguyen",
+    "email": "charlotte.nguyen@example.com",
+    "category": "Pastries",
+    "status": "Cancelled",
+    "amount": 28.95
+  },
+  {
+    "id": "ORD-1031",
+    "date": "2026-11-03",
+    "customer": "Charlotte Nguyen",
+    "email": "charlotte.nguyen@example.com",
+    "category": "Bread",
+    "status": "Pending",
+    "amount": 14.0
+  },
+  {
+    "id": "ORD-1032",
+    "date": "2026-11-04",
+    "customer": "Archie Smith",
+    "email": "archie.smith@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 166.45
+  },
+  {
+    "id": "ORD-1033",
+    "date": "2026-11-04",
+    "customer": "Lucas Rossi",
+    "email": "lucas.rossi@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 10.95,
+    "notes": "Pick up at 8am"
+  },
+  {
+    "id": "ORD-1034",
+    "date": "2026-11-05",
+    "customer": "Ruby Singh",
+    "email": "ruby.singh@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 0
+  },
+  {
+    "id": "ORD-1035",
+    "date": "2026-11-05",
+    "customer": "Olivia Martin",
+    "email": "olivia.martin@example.com",
+    "category": "Pastries",
+    "status": "Cancelled",
+    "amount": 28.0,
+    "notes": "Deliver to back door"
+  },
+  {
+    "id": "ORD-1036",
+    "date": "2026-11-05",
+    "customer": "William Chen",
+    "email": "william.chen@example.com",
+    "category": "Bread",
+    "status": "Pending",
+    "amount": 6.5
+  },
+  {
+    "id": "ORD-1037",
+    "date": "2026-11-05",
+    "customer": "Daniel Park",
+    "email": "daniel.park@example.com",
+    "category": "Bread",
+    "status": "Pending",
+    "amount": 22.0
+  },
+  {
+    "id": "ORD-1038",
+    "date": "2026-11-06",
+    "customer": "Noah Thompson",
+    "email": "noah.thompson@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 626.45
+  },
+  {
+    "id": "ORD-1039",
+    "date": "2026-11-08",
+    "customer": "Daniel Park",
+    "email": "daniel.park@example.com",
+    "category": "Pastries",
+    "status": "Paid",
+    "amount": 10.95,
+    "notes": "Gluten free if possible"
+  },
+  {
+    "id": "ORD-1040",
+    "date": "2026-11-08",
+    "customer": "Grace Kelly",
+    "email": "grace.kelly@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 77.0
+  },
+  {
+    "id": "ORD-1041",
+    "date": "2026-11-09",
+    "customer": "Jack Wilson",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 68.5,
+    "notes": "Pick up at 8am"
+  },
+  {
+    "id": "ORD-1042",
+    "date": "2026-11-11",
+    "customer": "Daniel Park",
+    "email": "daniel.park@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 68.5
+  },
+  {
+    "id": "ORD-1043",
+    "date": "2026-11-11",
+    "customer": "Mia Robinson",
+    "email": "mia.robinson@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 25.95
+  },
+  {
+    "id": "ORD-1044",
+    "date": "2026-11-12",
+    "customer": "Isla Patel",
+    "email": "isla.patel@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 140.45
+  },
+  {
+    "id": "ORD-1045",
+    "date": "2026-11-14",
+    "customer": "Ella Jones",
+    "email": "ella.jones@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 6.95
+  },
+  {
+    "id": "ORD-1046",
+    "date": "2026-11-15",
+    "customer": "Evie Collins",
+    "email": "evie.collins@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 10.95
+  },
+  {
+    "id": "ORD-1047",
+    "date": "2026-11-16",
+    "customer": "Liam O'Connor",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 633.5,
+    "notes": "Deliver to back door"
+  },
+  {
+    "id": "ORD-1048",
+    "date": "2026-11-17",
+    "customer": "William Chen",
+    "email": "william.chen@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 435.5
+  },
+  {
+    "id": "ORD-1049",
+    "date": "2026-11-18",
+    "customer": "Lucas Rossi",
+    "email": "lucas.rossi@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 553.95
+  },
+  {
+    "id": "ORD-1050",
+    "date": "2026-11-20",
+    "customer": "Henry Walker",
+    "email": "henry.walker@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 341.45
+  },
+  {
+    "id": "ORD-1051",
+    "date": "2026-11-22",
+    "customer": "Liam O'Connor",
+    "email": "liam.oconnor@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 1284.5,
+    "notes": "Pick up at 8am"
+  },
+  {
+    "id": "ORD-1052",
+    "date": "2026-11-23",
+    "customer": "Noah Thompson",
+    "email": "noah.thompson@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 11.95,
+    "notes": "Happy birthday Mia on top please"
+  },
+  {
+    "id": "ORD-1053",
+    "date": "2026-11-24",
+    "customer": "Jack Wilson",
+    "email": "jack.wilson@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 480.45
+  },
+  {
+    "id": "ORD-1054",
+    "date": "2026-11-25",
+    "customer": "Charlotte Nguyen",
+    "email": "charlotte.nguyen@example.com",
+    "category": "Pastries",
+    "status": "Paid",
+    "amount": 15.95
+  },
+  {
+    "id": "ORD-1055",
+    "date": "2026-11-26",
+    "customer": "Ella Jones",
+    "email": "ella.jones@example.com",
+    "category": "Catering",
+    "status": "Refunded",
+    "amount": 380.0
+  },
+  {
+    "id": "ORD-1056",
+    "date": "2026-11-26",
+    "customer": "Mia Robinson",
+    "email": "mia.robinson@example.com",
+    "category": "Cakes",
+    "status": "Paid",
+    "amount": 110.45
+  },
+  {
+    "id": "ORD-1057",
+    "date": "2026-11-26",
+    "customer": "Zoe Anderson",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 150.0
+  },
+  {
+    "id": "ORD-1058",
+    "date": "2026-11-27",
+    "customer": "Ethan Wright",
+    "email": "ethan.wright@example.com",
+    "category": "Bread",
+    "status": "Paid",
+    "amount": 23.45
+  },
+  {
+    "id": "ORD-1059",
+    "date": "2026-11-30",
+    "customer": "Olivia Martin",
+    "email": "olivia.martin@example.com",
+    "category": "Pastries",
+    "status": "Paid",
+    "amount": 19.5
+  },
+  {
+    "id": "ORD-1060",
+    "date": "2026-11-30",
+    "customer": "Sophie Harris",
+    "email": "sophie.harris@example.com",
+    "category": "Catering",
+    "status": "Paid",
+    "amount": 463.45,
+    "notes": "No nuts — allergy"
+  }
+]

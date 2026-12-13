@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contact – Little Fern Café</title>
+  <meta name="description" content="Get in touch with Little Fern Café: phone, address, and a message form.">
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="index.html">Little Fern Café</a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+      <nav aria-label="Main">
+        <ul class="nav-links" id="nav-links">
+        <li><a href="index.html">Home</a></li>
+        <li><a href="menu.html">Menu</a></li>
+        <li><a href="events.html">Events</a></li>
+        <li><a href="about.html">About</a></li>
+        <li><a href="contact.html" aria-current="page">Contact</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+
+    <h1>Contact us</h1>
+    <p>Call us on <a href="tel:+61354701234">(03) 5470 1234</a>, drop in at 27 Mostyn Street, or send us a message below. We reply within two business days.</p>
+    <form id="contact-form" novalidate>
+      <div class="field">
+        <label for="name">Your name</label>
+        <input id="name" name="name" type="text" autocomplete="name" aria-describedby="name-error">
+        <p class="error" id="name-error"></p>
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="text" autocomplete="email" aria-describedby="email-error">
+        <p class="error" id="email-error"></p>
+      </div>
+      <div class="field">
+        <label for="message">Message</label>
+        <textarea id="message" name="message" rows="5" aria-describedby="message-error"></textarea>
+        <p class="error" id="message-error"></p>
+      </div>
+      <p>We only use your details to reply to you. Read our <a href="privacy.html">privacy policy</a>.</p>
+      <button class="btn" type="submit">Send message</button>
+      <p class="form-status" id="form-status" role="status"></p>
+    </form>
+  </main>
+
+  <footer class="site-footer">
+    <div class="inner">
+      <p>Little Fern Café · 27 Mostyn Street, Castlemaine VIC 3450 · <a href="tel:+61354701234">(03) 5470 1234</a></p>
+      <p><a href="privacy.htm">Privacy policy</a></p>
+    </div>
+  </footer>
+  <script src="js/nav.js"></script>
+  <script src="js/send.js"></script>
+  <script src="js/contact.js"></script>
+</body>
+</html>

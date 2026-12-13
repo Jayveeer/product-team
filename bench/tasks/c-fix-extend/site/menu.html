@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Menu – Little Fern Café</title>
+  <meta name="description" content="The Little Fern Café menu: coffee, breakfast, lunch and cakes, plus catering platters for your next event.">
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="index.html">Little Fern Café</a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+      <nav aria-label="Main">
+        <ul class="nav-links" id="nav-links">
+        <li><a href="index.html">Home</a></li>
+        <li><a href="menu.html" aria-current="page">Menu</a></li>
+        <li><a href="events.html">Events</a></li>
+        <li><a href="about.html">About</a></li>
+        <li><a href="contact.html">Contact</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+
+    <h1>Menu</h1>
+
+    <h2>Coffee &amp; drinks</h2>
+    <table class="menu-table">
+      <thead><tr><th scope="col">Item</th><th scope="col">Description</th><th scope="col" class="price">Price</th></tr></thead>
+      <tbody>
+        <tr><td>Flat white</td><td>Double shot, house blend, any milk</td><td class="price">$4.50</td></tr>
+        <tr><td>Long black</td><td>Double shot over hot water</td><td class="price">$4.00</td></tr>
+        <tr><td>Chai latte</td><td>Spiced black tea brewed with honey</td><td class="price">$5.20</td></tr>
+        <tr><td>Fresh orange juice</td><td>Squeezed to order</td><td class="price">$6.50</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Breakfast &amp; lunch</h2>
+    <table class="menu-table">
+      <thead><tr><th scope="col">Item</th><th scope="col">Description</th><th scope="col" class="price">Price</th></tr></thead>
+      <tbody>
+        <tr><td>Smashed avo</td><td>Sourdough, feta, lemon, dukkah, poached egg</td><td class="price">$19.50</td></tr>
+        <tr><td>Big Fern breakfast</td><td>Eggs your way, bacon, mushrooms, greens, toast</td><td class="price">$24.00</td></tr>
+        <tr><td>Toasted sandwich</td><td>Ham, cheese and tomato or three-cheese</td><td class="price">$12.90</td></tr>
+        <tr><td>Soup of the day</td><td>With buttered sourdough</td><td class="price">$14.50</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Catering estimate</h2>
+    <p>Planning a meeting or party? Choose how many of each platter you need to get an estimate, then call us on <a href="tel:+61354701234">(03) 5470 1234</a> to place the order.</p>
+    <form class="order-builder" id="order-builder">
+      <div class="order-item"><label for="q-sandwich">Sandwich platter (serves 10) – $54.90</label><input id="q-sandwich" type="number" min="0" value="0" data-price="54.90"></div>
+      <div class="order-item"><label for="q-fruit">Fruit platter (serves 10) – $42.50</label><input id="q-fruit" type="number" min="0" value="0" data-price="42.50"></div>
+      <div class="order-item"><label for="q-quiche">Mini quiches (box of 12) – $36.00</label><input id="q-quiche" type="number" min="0" value="0" data-price="36.00"></div>
+      <div class="order-item"><label for="q-coffee">Coffee for ten – $38.50</label><input id="q-coffee" type="number" min="0" value="0" data-price="38.50"></div>
+      <p class="order-total" aria-live="polite">Estimated total: <span id="order-total">$0.00</span></p>
+    </form>
+  </main>
+
+  <footer class="site-footer">
+    <div class="inner">
+      <p>Little Fern Café · 27 Mostyn Street, Castlemaine VIC 3450 · <a href="tel:+61354701234">(03) 5470 1234</a></p>
+      <p><a href="privacy.htm">Privacy policy</a></p>
+    </div>
+  </footer>
+  <script src="js/nav.js"></script>
+  <script src="js/order.js"></script>
+</body>
+</html>
