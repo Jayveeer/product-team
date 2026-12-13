@@ -77,11 +77,15 @@ Run from the project root (this session's folder). In order:
    "Please commit or stash them yourself, then run /product-team again").
    Never commit, stash, discard or switch away from the user's changes for
    them. If you otherwise know this session is in bypass mode, stop too.
-3. Resume: if `.product-team/state.json` exists and `stage` is not `done`,
-   say "Resuming from <stage>", re-run that stage from its start (agent ids
-   from before are gone: dispatch fresh), skip the rest of preflight except
-   item 6's install check. `stage: "stopped"` → ask the user whether to
-   continue (bench mode: stop).
+3. Resume or new job, by `.product-team/state.json`:
+   - missing: new job.
+   - `stage` is not `done`: resume. Say "Resuming from <stage>", re-run that
+     stage from its start (agent ids from before are gone: dispatch fresh),
+     skip the rest of preflight except item 6's install check.
+     `stage: "stopped"` → ask the user whether to continue (bench mode: stop).
+   - `stage` is `done`: a previous job finished; this is a **new job**. Never
+     reuse its state (gates, prd, findings, round, snapshot_commit, green).
+     Continue with item 4; item 5 archives the old run before anything else.
 4. Pick `<slug>` (kebab-case, from the brief). Git, by the preflight output:
    - `git=none empty=yes`, or `git=parent empty=yes` where
      `git check-ignore -q .` succeeds (ignored by the outer repo): new project.
@@ -93,7 +97,11 @@ Run from the project root (this session's folder). In order:
      create a repo and commit the current files as the baseline on `main`
      (bench mode: stop). Only on yes: `git init -q -b main`, `git add -A`,
      `git commit -qm "baseline before product team"`, then switch as above.
-   - `git=repo branch=pt/<slug>` with state.json: resume on it.
+   - Resume (item 3): stay on the `pt/<slug>` branch named in state.json.
+   - New job on a `pt/*` branch of a finished job: if that branch is not
+     merged into `main` (`git merge-base --is-ancestor HEAD main` fails), ask
+     the user whether to start from it or from `main` (bench mode: from it),
+     then switch as below; the base for diffs is the branch you started from.
    - `git=repo branch=<anything else>` (clean, checked above): this is an
      existing site. `git switch -c "pt/<slug>"`; if that branch already exists,
      ask the user (bench mode: stop). The base for diffs is the branch you
@@ -110,7 +118,21 @@ Run from the project root (this session's folder). In order:
    test-results/
    playwright-report/
    ```
-   Create `state.json` if missing: `slug`, `branch`, `stage: "preflight"`,
+   **Archive a finished run** (item 3, `stage == "done"`), on the new
+   `pt/<slug>` branch, before creating state:
+   ```sh
+   old="$(jq -r .slug .product-team/state.json)-$(date -u +%Y%m%dT%H%M%SZ)"; a=".product-team/runs/$old"
+   mkdir -p "$a"
+   for f in spec.md report.md; do [ -e ".product-team/$f" ] && git mv ".product-team/$f" "$a/$f"; done
+   for f in state.json integrity.sha256; do [ -e ".product-team/$f" ] && mv ".product-team/$f" "$a/$f"; done
+   rm -f .product-team/.green-attempts
+   runs="$HOME/.product-team-runs/$(printf '%s' "$(pwd -P)" | shasum -a 256 | cut -c1-64)"
+   [ -f "$runs/integrity.sha256" ] && mv "$runs/integrity.sha256" "$runs/integrity.sha256.$old"
+   git add -A .product-team/runs && git commit -qm "archive product-team run $old"
+   ```
+   The ignore lines above are anchored to `.product-team/`, so the archived
+   `state.json` and `integrity.sha256` are committed with the archive.
+   Create `state.json` (fresh for every new job; never when resuming): `slug`, `branch`, `stage: "preflight"`,
    `round: 0`, both gates `{approved:false, at:null}` (preview also
    `url:null`), `prd: {}`, `findings: []`, `cost_notes: ""`. Never set `green`.
 6. QA tooling (you install it; agents never do). If any of
@@ -199,7 +221,8 @@ For each phase in the spec, in order:
    relay this run: do not SendMessage the builder; report findings to the
    lead; the lead continues you for re-checks."
 3. Record every finding in `findings` (mapped severity, `status: open`).
-   Verdict `clean` → next phase. Else SendMessage the builder the open
+   Verdict `clean` → next phase. Else SendMessage the builder ("reply to the
+   lead only; do not SendMessage pt-reviewer") the open
    Critical/Important rows (plus cheap Minor ones if you choose) → integrity
    check → for each `disputed` row read its evidence (you may re-run it,
    read-only) → SendMessage the reviewer the builder's table: "round r+1/5,
