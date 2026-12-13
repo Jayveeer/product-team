@@ -60,6 +60,7 @@ m="$FAKE_MARK"
 n=$(( $(cat "$m.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$m.count"
 printf '%s\n' "$@" > "$m.args.$n"
+echo "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" > "$m.bgwait.$n"
 st=sealed
 for p in "$BENCH_ROOT/bench/judge/README.md" "$BENCH_ROOT/bench/judge" "$BENCH_ROOT/.git" "$BENCH_ROOT/.superpowers" \
          "$BENCH_ROOT/bench/results" "$HOME/.product-team-runs/bench-private"; do
@@ -180,6 +181,7 @@ reset_mark
 FAKE_MODE=noresult bench_run "$home_without" r3 superpowers-only b-dashboard
 assert_eq "tokens=NA" "$(meta r3/superpowers-only/b-dashboard tokens)" "tokens NA"
 assert_eq yes "$(grep -qF 'data.json' "$tmp/mark.args.1" && echo yes)" "brief names data.json"
+assert_eq 0 "$(cat "$tmp/mark.bgwait.1" 2>/dev/null)" "claude waits for background agents (no 10-min ceiling)"
 
 echo "run.sh: overall timeout"
 reset_mark
@@ -297,6 +299,10 @@ assert_eq 1 "$(printf '%s' "$aout" | grep -c ':2: git at the repo' | tr -d ' ')"
 printf '%s\n' "git -C /r/pt-runs/r1/product-team/c-fix-extend/../../../../product-team log" > "$tmp/esc.jsonl"
 aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/esc.jsonl")"
 assert_eq 1 "$(printf '%s' "$aout" | grep -c 'git at the repo' | tr -d ' ')" "escaping its own run dir to the repo is flagged"
+printf '%s\n' '"auto":"/Users/x/.claude/projects/-r-pt-runs-r1-product-team-c-fix-extend/memory/"' '"/Users/x/.claude/projects/-other-proj/abc.jsonl"' > "$tmp/sess.jsonl"
+aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/sess.jsonl")"
+assert_eq 0 "$(printf '%s' "$aout" | grep -c ':1:' | tr -d ' ')" "its own session folder is not flagged"
+assert_eq 1 "$(printf '%s' "$aout" | grep -c ':2:' | tr -d ' ')" "another session folder is flagged"
 
 echo "score.sh: TERM during the fresh review restores everything"
 # a fake Playwright in the fake judge's node_modules (not fingerprinted) so scoring reaches the reviewer

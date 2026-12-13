@@ -228,6 +228,9 @@ fi
 cd "$RUN_DIR" || exit 2
 
 # claude_call <prompt> [extra args...]: stream to $LOG_DIR/call-N.jsonl.
+# CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 (every contender): -p otherwise
+# stops background subagents 10 min after the main turn goes quiet, which cut
+# multi-agent runs short in r1. BENCH_RUN_TIMEOUT still bounds the run.
 # claude runs in its own process group (perl setpgrp) so the whole tree can be
 # killed; a watcher enforces the overall BENCH_RUN_TIMEOUT deadline.
 claude_call() {
@@ -237,6 +240,7 @@ claude_call() {
   remaining=$((DEADLINE - $(date +%s)))
   if [ "$remaining" -le 0 ]; then RC_LABEL=timeout; return 124; fi
   perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' \
+    env CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
     claude -p "$prompt" "$@" --output-format stream-json --verbose \
     > "$LOG_DIR/call-$call_n.jsonl" 2> "$LOG_DIR/call-$call_n.err" &
   CLAUDE_PID=$!

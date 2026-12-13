@@ -60,6 +60,9 @@ def main():
                 masked = line
                 for r in roots:  # the contender's own dir (ids may contain spaces)
                     masked = masked.replace(r + "/" + own, "OWNRUNDIR")
+                    # the contender's own session folder (Claude encodes the cwd)
+                    enc = re.sub(r"[^A-Za-z0-9]", "-", r + "/" + own)
+                    masked = masked.replace(".claude/projects/" + enc + "/", "OWNSESSION/")
                 hits = [name for name, rx in PATTERNS if rx.search(masked)]
                 for m in run_re.finditer(masked):
                     rel = m.group(1).rstrip(".,;:)")
