@@ -7,6 +7,8 @@
 //        node grid.js <report.json> --json   prints {pass,total,planted,
 //                                            planted_total,has429,ids}
 // planted = how many of C-B1..C-B10 pass (0 for other tasks).
+// has429 = a UI id failed with HTTP 429 in its error (the README's trigger for
+// a paced re-run); the a-booking server contract ids A-30..A-37 do not count.
 'use strict';
 const fs = require('fs');
 
@@ -24,7 +26,8 @@ let has429 = false;
       const last = (t.results || []).at(-1) || {};
       const st = last.status || 'none';
       (m[id] ??= {})[t.projectName] = t.status === 'skipped' ? 'skip' : st;
-      if (st !== 'passed' && st !== 'skipped') {
+      const serverContract = /^A-3[0-7]$/.test(id);
+      if (!serverContract && st !== 'passed' && st !== 'skipped') {
         const errs = [last.error, ...(last.errors || [])].filter(Boolean);
         if (errs.some((e) => /\b429\b/.test(String(e.message || '') + String(e.stack || '')))) has429 = true;
       }

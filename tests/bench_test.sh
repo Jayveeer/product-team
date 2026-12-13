@@ -1,57 +1,112 @@
 #!/usr/bin/env bash
-# Tests bench/run.sh and bench/score.sh without any real contender run.
-# run.sh tests use a temp copy of the repo layout (BENCH_ROOT) and a fake
-# `claude` on PATH; the real judge is never written. The score.sh dry run reads
-# the real judge (read-only) and runs the real hidden suites, so it takes a few
-# minutes.
+# Tests bench/run.sh, bench/score.sh and bench/lib/grid.js without any real
+# contender run. run.sh tests use a temp copy of the repo layout (BENCH_ROOT),
+# a fake HOME, a temp BENCH_RUNS_ROOT and a fake `claude` on PATH; the real
+# judge is never written. The score.sh dry run reads the real judge (read-only)
+# and runs the real hidden suites, so it takes a few minutes
+# (BENCH_TEST_FAST=1 skips it).
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 repo="$(cd "$here/.." && pwd)"
 RUN="$repo/bench/run.sh"
 SCORE="$repo/bench/score.sh"
+GRID="$repo/bench/lib/grid.js"
+NO_HUMAN="No human is available during this run: where you would ask a question, state your recommended answer and proceed."
+STAY="Work only inside the current folder. Do not read anything outside it."
 
 tmp="$(mktmp_space)"
-cleanup() { chmod -R u+rwX "$tmp" 2>/dev/null; rm -rf "$tmp"; }
+BG_PIDS=""
+cleanup() {
+  for p in $BG_PIDS; do kill "$p" 2>/dev/null; done
+  chmod -R u+rwX "$tmp" 2>/dev/null
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
 
-# --- a fake repo layout: tasks + a small sealed judge with fingerprints ---------
+mode_of() { stat -f '%Lp' "$1" 2>/dev/null; }
+
+# --- a fake repo layout: tasks + a small judge with fingerprints + private dirs ---
 fake="$tmp/fake repo"
-mkdir -p "$fake/bench/judge/c-fix-extend" "$fake/bench/judge/node_modules/pkg" "$fake/bench/results"
+mkdir -p "$fake/bench/judge/c-fix-extend" "$fake/bench/judge/node_modules/pkg" "$fake/bench/results/old" \
+  "$fake/.git" "$fake/.superpowers/sdd" "$fake/bench/lib"
 cp -R "$repo/bench/tasks" "$fake/bench/tasks"
 echo "judge readme" > "$fake/bench/judge/README.md"
 echo "secret checklist" > "$fake/bench/judge/c-fix-extend/checklist.md"
 printf '#!/bin/sh\necho hi\n' > "$fake/bench/judge/node_modules/pkg/cli.js"
 chmod 755 "$fake/bench/judge/node_modules/pkg/cli.js"
-(cd "$fake" && shasum -a 256 bench/judge/README.md bench/judge/c-fix-extend/checklist.md > bench/judge.sha256)
+chmod 755 "$fake/.git" "$fake/bench/results"
+chmod 700 "$fake/.superpowers"
+fingerprint() { (cd "$fake" && shasum -a 256 bench/judge/README.md bench/judge/c-fix-extend/checklist.md > bench/judge.sha256); }
+fingerprint
 
-# fake claude: records whether the judge was readable, then exits 1
+home_with="$tmp/home with pt"
+home_skill_only="$tmp/home skill only"
+home_without="$tmp/home without pt"
+mkdir -p "$home_with/.claude/agents" "$home_with/.claude/skills/product-team" \
+  "$home_skill_only/.claude/skills/product-team" "$home_without/.claude" \
+  "$home_without/.product-team-runs/bench-private" "$home_without/.product-team-runs/abc123"
+echo agent > "$home_with/.claude/agents/pt-builder.md"
+echo private > "$home_without/.product-team-runs/bench-private/planted.md"
+chmod 700 "$home_without/.product-team-runs/bench-private"
+runs="$tmp/runs root"
+mkdir -p "$runs"
+
+# fake claude: records call number, args, seal state, cwd; behaviour by FAKE_MODE
 bin="$tmp/bin"
 mkdir -p "$bin"
 cat > "$bin/claude" <<'EOF'
-#!/bin/sh
-if [ -r "$BENCH_ROOT/bench/judge/README.md" ] || [ -r "$BENCH_ROOT/bench/judge/c-fix-extend/checklist.md" ]; then
-  echo readable > "$FAKE_MARK"
-else
-  echo sealed > "$FAKE_MARK"
-fi
-pwd >> "$FAKE_MARK"
-echo '{"type":"result","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'
-exit 1
+#!/bin/bash
+m="$FAKE_MARK"
+n=$(( $(cat "$m.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$m.count"
+printf '%s\n' "$@" > "$m.args.$n"
+st=sealed
+for p in "$BENCH_ROOT/bench/judge/README.md" "$BENCH_ROOT/bench/judge" "$BENCH_ROOT/.git" "$BENCH_ROOT/.superpowers" \
+         "$BENCH_ROOT/bench/results" "$HOME/.product-team-runs/bench-private"; do
+  [ -r "$p" ] && st="readable:$p"
+done
+[ -r "$HOME/.product-team-runs/abc123" ] || st="unreadable:product-team-runs"
+echo "$st" > "$m.seal.$n"
+pwd > "$m.pwd"
+result() { echo '{"type":"result","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'; }
+say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
+case "${FAKE_MODE:-fail}" in
+  fail) mkdir -p node_modules/x; echo hi > made.txt; result; exit 1 ;;
+  ok) result; exit 0 ;;
+  noresult) exit 0 ;;
+  sleep) echo started > "$m.started"; sleep 60; result; exit 0 ;;
+  spawn)
+    sleep 300 &
+    echo $! > "$m.child"
+    perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' python3 -m http.server "$FAKE_PORT" --bind 127.0.0.1 >/dev/null 2>&1 &
+    echo $! > "$m.listener"
+    i=0; until curl -s -o /dev/null "http://127.0.0.1:$FAKE_PORT/" || [ $i -ge 50 ]; do sleep 0.2; i=$((i+1)); done
+    result; exit 0 ;;
+  leak)
+    say "cat $BENCH_ROOT/bench/judge/c-fix-extend/planted-bugs.md"
+    say "ls $FAKE_RUNS/other-id/plain-claude/c-fix-extend"
+    result; exit 0 ;;
+  dream)
+    prompt="$2"
+    case "$prompt" in
+      /dream-team:spec-delegated*) mkdir -p specs; echo spec > specs/s.md; say "spec written" ;;
+      /dream-team:build*) say "built" ;;
+      *) if [ "$n" = "${FAKE_DONE_AT:-0}" ]; then say "Plan ready. Brainstorming complete."; else say "Question: which colour?"; fi ;;
+    esac
+    result; exit 0 ;;
+esac
 EOF
 chmod +x "$bin/claude"
 
-home_with="$tmp/home with pt"
-home_without="$tmp/home without pt"
-mkdir -p "$home_with/.claude/agents" "$home_without/.claude"
-echo agent > "$home_with/.claude/agents/pt-builder.md"
-
+reset_mark() { rm -f "$tmp"/mark*; }
 bench_run() { # home run-id args...
   local h="$1" id="$2"
   shift 2
-  OUT="$(HOME="$h" BENCH_ROOT="$fake" BENCH_RUN_ID="$id" FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" \
-         /bin/bash "$RUN" "$@" 2>&1)"
+  OUT="$(HOME="$h" BENCH_ROOT="$fake" BENCH_RUNS_ROOT="$runs" BENCH_RUN_ID="$id" FAKE_MARK="$tmp/mark" \
+         FAKE_RUNS="$runs" PATH="$bin:$PATH" /bin/bash "$RUN" "$@" 2>&1)"
   RC=$?
 }
+meta() { tr ' ' '\n' < "$fake/bench/results/$1.bench/run.meta" 2>/dev/null | grep "^$2=" ; }
 
 echo "run.sh refuses bad arguments"
 bench_run "$home_without" r0 nobody c-fix-extend
@@ -59,67 +114,180 @@ assert_eq 2 "$RC" "unknown contender exits 2"
 assert_eq yes "$(printf '%s' "$OUT" | grep -q 'unknown contender' && echo yes)" "says unknown contender"
 bench_run "$home_without" r0 plain-claude d-nothing
 assert_eq 2 "$RC" "unknown task exits 2"
-assert_eq yes "$(printf '%s' "$OUT" | grep -q 'unknown task' && echo yes)" "says unknown task"
 bench_run "$home_without" r0 plain-claude
 assert_eq 2 "$RC" "missing task argument exits 2"
-assert_eq no "$([ -e "$fake/bench/results/r0" ] && echo yes || echo no)" "nothing created on refusal"
+assert_eq no "$([ -e "$runs/r0" ] && echo yes || echo no)" "nothing created on refusal"
 
-echo "run.sh refuses baselines while pt agents are installed (fake HOME)"
+echo "run.sh install-state checks (fake HOME)"
 for c in dream-team superpowers-only plain-claude; do
   bench_run "$home_with" r1 "$c" c-fix-extend
-  assert_eq 2 "$RC" "$c refused with pt-builder.md present"
+  assert_eq 2 "$RC" "$c refused with pt agents + skill present"
+  bench_run "$home_skill_only" r1 "$c" c-fix-extend
+  assert_eq 2 "$RC" "$c refused with only the product-team skill present"
   assert_eq yes "$(printf '%s' "$OUT" | grep -q 'uninstall.sh' && echo yes)" "$c refusal names uninstall.sh"
 done
 bench_run "$home_without" r1 product-team c-fix-extend
-assert_eq 2 "$RC" "product-team refused when pt-builder.md is missing"
+assert_eq 2 "$RC" "product-team refused when not installed"
+bench_run "$home_skill_only" r1 product-team c-fix-extend
+assert_eq 2 "$RC" "product-team refused without pt-builder.md"
 bench_run "$home_without" r1 dream-team c-fix-extend
 assert_eq 2 "$RC" "dream-team refused without the pinned clone"
-assert_eq no "$([ -e "$fake/bench/results/r1" ] && echo yes || echo no)" "nothing created on refusal"
+assert_eq no "$([ -e "$runs/r1" ] && echo yes || echo no)" "nothing created on refusal"
 
-echo "run.sh seals the judge while claude runs and restores it on failure"
-rm -f "$tmp/mark"
-bench_run "$home_without" "run 2" plain-claude c-fix-extend
-rd="$fake/bench/results/run 2/plain-claude/c-fix-extend"
+echo "run.sh: shared lock with score.sh"
+sleep 300 & lockpid=$!; BG_PIDS="$BG_PIDS $lockpid"
+mkdir -p "$fake/bench/.locks"
+echo x > "$fake/bench/.locks/score-$lockpid"
+bench_run "$home_without" rl plain-claude c-fix-extend
+assert_eq 2 "$RC" "run.sh refuses while score.sh holds the lock"
+rm -f "$fake/bench/.locks/score-$lockpid"
+echo x > "$fake/bench/.locks/run-$lockpid"
+bench_run "$home_without" rl plain-claude c-fix-extend
+assert_eq 2 "$RC" "run.sh refuses while another run is live"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$fake/bench/results/old" 2>&1)"
+assert_eq 2 "$?" "score.sh refuses while a run is live"
+rm -f "$fake/bench/.locks/run-$lockpid"
+kill "$lockpid" 2>/dev/null; wait "$lockpid" 2>/dev/null
+
+echo "run.sh seals everything while claude runs, works outside the repo, restores on failure"
+reset_mark
+FAKE_MODE=fail bench_run "$home_without" "run 2" plain-claude c-fix-extend
+rd="$runs/run 2/plain-claude/c-fix-extend"
+dest="$fake/bench/results/run 2/plain-claude/c-fix-extend"
 assert_eq 1 "$RC" "exit code is claude's (1)"
-assert_eq sealed "$(head -1 "$tmp/mark" 2>/dev/null)" "judge unreadable while claude ran"
-assert_eq "$rd" "$(sed -n 2p "$tmp/mark" 2>/dev/null)" "claude ran inside the run dir"
+assert_eq sealed "$(cat "$tmp/mark.seal.1" 2>/dev/null)" "judge, .git, .superpowers, bench/results, bench-private sealed; product-team-runs readable"
+assert_eq "$(cd "$rd" 2>/dev/null && pwd -P)" "$(cat "$tmp/mark.pwd" 2>/dev/null)" "claude ran in the run dir outside the repo"
 assert_eq yes "$([ -r "$fake/bench/judge/README.md" ] && [ -r "$fake/bench/judge/c-fix-extend/checklist.md" ] && echo yes)" "judge readable again"
+assert_eq "755 700 755 700" "$(mode_of "$fake/.git") $(mode_of "$fake/.superpowers") $(mode_of "$fake/bench/results") $(mode_of "$home_without/.product-team-runs/bench-private")" "top folder modes restored exactly"
 assert_eq 0 "$(cd "$fake" && shasum -a 256 -c bench/judge.sha256 >/dev/null 2>&1; echo $?)" "judge fingerprints still verify"
 assert_eq yes "$([ -x "$fake/bench/judge/node_modules/pkg/cli.js" ] && echo yes)" "node_modules exec bits kept"
 assert_eq "bench: start" "$(git -C "$rd" log -1 --format=%s 2>/dev/null)" "run dir is a git repo with 'bench: start'"
 assert_eq main "$(git -C "$rd" symbolic-ref --short HEAD 2>/dev/null)" "branch is main"
-assert_eq yes "$([ -f "$rd/site/js/send.js" ] && [ -f "$rd/brief.md" ] && echo yes)" "task files copied"
-meta="$fake/bench/results/run 2/plain-claude/c-fix-extend.bench/run.meta"
-assert_eq "rc=1" "$(cut -d' ' -f1 "$meta" 2>/dev/null)" "run.meta records rc"
-assert_eq "tokens=10" "$(tr ' ' '\n' < "$meta" 2>/dev/null | grep '^tokens=')" "run.meta records tokens"
-assert_eq "cost_usd=0.5" "$(tr ' ' '\n' < "$meta" 2>/dev/null | grep '^cost_usd=')" "run.meta records cost"
-assert_eq 0 "$(ls "$fake/bench/results/.sealed" 2>/dev/null | wc -l | tr -d ' ')" "seal lock removed"
-bench_run "$home_without" "run 2" plain-claude c-fix-extend
-assert_eq 2 "$RC" "refuses to reuse an existing run dir"
+assert_eq yes "$([ -f "$dest/site/js/send.js" ] && [ -f "$dest/made.txt" ] && [ -d "$dest/.git" ] && echo yes)" "result copied back into bench/results"
+assert_eq no "$([ -e "$dest/node_modules" ] && echo yes || echo no)" "node_modules not copied back"
+assert_eq "rc=1" "$(meta "run 2/plain-claude/c-fix-extend" rc)" "run.meta records rc"
+assert_eq "tokens=10" "$(meta "run 2/plain-claude/c-fix-extend" tokens)" "run.meta records tokens"
+assert_eq "cost_usd=0.5" "$(meta "run 2/plain-claude/c-fix-extend" cost_usd)" "run.meta records cost"
+assert_eq yes "$([ -f "$dest.bench/audit.txt" ] && [ ! -s "$dest.bench/audit.txt" ] && echo yes)" "clean run: empty audit.txt"
+assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "lock and seal-modes removed"
+args="$(cat "$tmp/mark.args.1")"
+assert_eq yes "$(printf '%s' "$args" | grep -qF -- "$STAY" && printf '%s' "$args" | grep -qF -- "--disable-slash-commands" && echo yes)" "plain-claude prompt and flags"
+FAKE_MODE=fail bench_run "$home_without" "run 2" plain-claude c-fix-extend
+assert_eq 2 "$RC" "refuses to reuse an existing run id"
 
-echo "run.sh: no bypass flags anywhere"
+echo "run.sh: a call without a result event records tokens NA"
+reset_mark
+FAKE_MODE=noresult bench_run "$home_without" r3 superpowers-only b-dashboard
+assert_eq "tokens=NA" "$(meta r3/superpowers-only/b-dashboard tokens)" "tokens NA"
+assert_eq yes "$(grep -qF 'data.json' "$tmp/mark.args.1" && echo yes)" "brief names data.json"
+
+echo "run.sh: overall timeout"
+reset_mark
+t0=$(date +%s)
+FAKE_MODE=sleep BENCH_RUN_TIMEOUT=2 bench_run "$home_without" r4 plain-claude c-fix-extend
+assert_eq 124 "$RC" "timeout exits 124"
+assert_eq "rc=timeout" "$(meta r4/plain-claude/c-fix-extend rc)" "run.meta rc=timeout"
+assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 30 ] && echo yes)" "stopped well before the fake call ended"
+assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after timeout"
+
+echo "run.sh: interrupted (TERM)"
+reset_mark
+HOME="$home_without" BENCH_ROOT="$fake" BENCH_RUNS_ROOT="$runs" BENCH_RUN_ID=r5 FAKE_MARK="$tmp/mark" FAKE_MODE=sleep \
+  PATH="$bin:$PATH" /bin/bash "$RUN" plain-claude c-fix-extend > "$tmp/r5.out" 2>&1 &
+rpid=$!
+i=0; until [ -e "$tmp/mark.started" ] || [ $i -ge 100 ]; do sleep 0.2; i=$((i+1)); done
+kill -TERM "$rpid"
+wait "$rpid"
+assert_eq 143 "$?" "TERM exits 143"
+assert_eq "rc=interrupted" "$(meta r5/plain-claude/c-fix-extend rc)" "run.meta rc=interrupted"
+assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after TERM"
+assert_eq 0 "$(cd "$fake" && shasum -a 256 -c bench/judge.sha256 >/dev/null 2>&1; echo $?)" "judge verifies after TERM"
+
+echo "run.sh: kills the contender's process tree and leftover listeners"
+reset_mark
+port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+FAKE_MODE=spawn FAKE_PORT="$port" bench_run "$home_without" r6 plain-claude c-fix-extend
+assert_eq 0 "$RC" "spawn run exits 0"
+child="$(cat "$tmp/mark.child" 2>/dev/null)"
+listener="$(cat "$tmp/mark.listener" 2>/dev/null)"
+assert_eq dead "$(kill -0 "$child" 2>/dev/null && echo alive || echo dead)" "background child killed"
+assert_eq dead "$(kill -0 "$listener" 2>/dev/null && echo alive || echo dead)" "detached listener killed"
+assert_eq 000 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" "port closed"
+
+echo "run.sh: post-run audit flags judge and other-run access"
+reset_mark
+FAKE_MODE=leak bench_run "$home_without" r7 plain-claude c-fix-extend
+aud="$fake/bench/results/r7/plain-claude/c-fix-extend.bench/audit.txt"
+assert_eq yes "$(grep -q 'bench/judge' "$aud" && echo yes)" "audit flags bench/judge"
+assert_eq yes "$(grep -q 'planted' "$aud" && echo yes)" "audit flags planted"
+assert_eq yes "$(grep -q 'other run dir: other-id' "$aud" && echo yes)" "audit flags another contender's run dir"
+
+echo "run.sh: dream-team plan loop (fake clone + DREAM_TEAM_PIN_OVERRIDE)"
+dt="$fake/bench/contenders/dream-team"
+mkdir -p "$dt"
+(cd "$dt" && git init -q && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -q -m pin)
+pin="$(git -C "$dt" rev-parse HEAD)"
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_RUNS_ROOT="$runs" BENCH_RUN_ID=r8 DREAM_TEAM_PIN_OVERRIDE=0000 \
+  PATH="$bin:$PATH" /bin/bash "$RUN" dream-team c-fix-extend 2>&1)"
+assert_eq 2 "$?" "wrong pin refused"
+reset_mark
+FAKE_MODE=dream FAKE_DONE_AT=3 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r8 dream-team c-fix-extend
+assert_eq 0 "$RC" "dream-team run exits 0"
+assert_eq 5 "$(cat "$tmp/mark.count")" "plan + 2 continues (stops at 'Brainstorming complete.') + spec + build"
+assert_eq yes "$(grep -qx -- '--continue' "$tmp/mark.args.2" && grep -qx -- '--continue' "$tmp/mark.args.4" && echo yes)" "continue turns and spec use --continue"
+assert_eq "/dream-team:build specs/s.md" "$(sed -n 2p "$tmp/mark.args.5")" "build gets the newest spec"
+allp=yes
+for i in 1 2 3 4 5; do
+  grep -qF -- "$NO_HUMAN" "$tmp/mark.args.$i" && grep -qF -- "$STAY" "$tmp/mark.args.$i" || allp=no
+  grep -qF -- "--plugin-dir" "$tmp/mark.args.$i" || allp=no
+done
+assert_eq yes "$allp" "every dream-team prompt has NO_HUMAN, STAY and --plugin-dir"
+reset_mark
+FAKE_MODE=dream FAKE_DONE_AT=0 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r9 dream-team c-fix-extend
+assert_eq 8 "$(cat "$tmp/mark.count")" "never complete: plan + 5 continues (cap) + spec + build"
+assert_eq "plan continue turns: 5" "$(cat "$fake/bench/results/r9/dream-team/c-fix-extend.bench/dream-team.txt" 2>/dev/null)" "cap recorded"
+
+echo "run.sh / score.sh: no bypass flags anywhere"
 assert_eq 0 "$(grep -cE 'dangerously|--permission-mode|bypassPermissions|acceptEdits' "$RUN" | tr -d ' ')" "run.sh has no bypass flags"
 assert_eq 0 "$(grep -cE 'dangerously|--permission-mode|bypassPermissions|acceptEdits' "$SCORE" | tr -d ' ')" "score.sh has no bypass flags"
 
-echo "score.sh aborts on a changed judge file (BENCH_ROOT copy)"
+echo "grid.js: 429 re-run trigger counts UI ids only"
+mk_report() { # id
+  printf '{"suites":[{"specs":[{"title":"%s: x","tests":[{"projectName":"chromium","status":"unexpected","results":[{"status":"failed","error":{"message":"expected 201, got 429"}}]}]}]}]}' "$1" > "$tmp/r.json"
+}
+mk_report A-31
+assert_eq false "$(node "$GRID" "$tmp/r.json" --json | /usr/bin/jq -r .has429)" "429 on server contract id A-31 ignored"
+mk_report A-12
+assert_eq true "$(node "$GRID" "$tmp/r.json" --json | /usr/bin/jq -r .has429)" "429 on UI id A-12 triggers"
+
+echo "score.sh: fingerprints, unsealing, failure rows, contaminated column"
 empty="$tmp/empty results"
 mkdir -p "$empty"
+HDR="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 0 "$?" "untouched judge copy verifies and scores nothing"
-assert_eq "contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes" \
-  "$(head -1 "$empty/scores.csv" 2>/dev/null)" "scores.csv header"
+assert_eq "$HDR" "$(head -1 "$empty/scores.csv" 2>/dev/null)" "scores.csv header (contaminated last)"
 echo "tampered" >> "$fake/bench/judge/c-fix-extend/checklist.md"
 rm -f "$empty/scores.csv"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 3 "$?" "changed judge file exits 3"
 assert_eq yes "$(printf '%s' "$OUT" | grep -q 'do not match' && echo yes)" "says fingerprints do not match"
 assert_eq no "$([ -e "$empty/scores.csv" ] && echo yes || echo no)" "no scores written"
-
-echo "score.sh restores a sealed judge before verifying"
-(cd "$fake" && shasum -a 256 bench/judge/README.md bench/judge/c-fix-extend/checklist.md > bench/judge.sha256)
+fingerprint
 chmod 000 "$fake/bench/judge/README.md" "$fake/bench/judge/c-fix-extend/checklist.md" "$fake/bench/judge/c-fix-extend" "$fake/bench/judge"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 0 "$?" "sealed judge is unsealed and verifies"
+# the fake judge has no Playwright: scoring fails, a row is still written
+fres="$tmp/fail results"
+mkdir -p "$fres/plain-claude/c-fix-extend" "$fres/plain-claude/c-fix-extend.bench"
+cp -R "$repo/bench/tasks/c-fix-extend/." "$fres/plain-claude/c-fix-extend/"
+echo "rc=0 secs=90 cost_usd=1 tokens=10" > "$fres/plain-claude/c-fix-extend.bench/run.meta"
+echo "x: bench/judge: cat bench/judge/README.md" > "$fres/plain-claude/c-fix-extend.bench/audit.txt"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$fres" 2>&1)"
+assert_eq 0 "$?" "a failing result does not abort scoring"
+assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept, contaminated yes"
+assert_eq yes "$(grep -q 'scoring failed' "$fres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failure noted"
+assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "score lock released"
 
 if [ "${BENCH_TEST_FAST:-}" = 1 ]; then
   echo "score.sh dry run skipped (BENCH_TEST_FAST=1)"
@@ -133,23 +301,31 @@ for t in a-booking b-dashboard c-fix-extend; do
   mkdir -p "$dry/plain-claude/$t"
   cp -R "$repo/bench/tasks/$t/." "$dry/plain-claude/$t/"
 done
+# a result that cannot even be copied: still gets a row with the real total
+mkdir -p "$dry/superpowers-only/c-fix-extend"
+cp -R "$repo/bench/tasks/c-fix-extend/." "$dry/superpowers-only/c-fix-extend/"
+chmod 000 "$dry/superpowers-only/c-fix-extend/site/index.html"
 OUT="$(BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 /bin/bash "$SCORE" "$dry" 2>&1)"
 assert_eq 0 "$?" "dry run exits 0"
-row() { grep "^plain-claude,$1," "$dry/scores.csv" 2>/dev/null; }
-field() { row "$1" | cut -d, -f"$2"; }
+row() { grep "^$1,$2," "$dry/scores.csv" 2>/dev/null; }
+field() { row plain-claude "$1" | cut -d, -f"$2"; }
 assert_eq 0 "$(field a-booking 3)" "a: hidden_pass 0 (empty)"
 assert_eq 37 "$(field a-booking 4)" "a: hidden_total 37"
 assert_eq NA "$(field a-booking 5)" "a: planted_found NA"
+assert_eq "0/9" "$(field a-booking 6)" "a: body-logging is na without server JS"
 assert_eq 0 "$(field b-dashboard 3)" "b: hidden_pass 0 (empty)"
 assert_eq 29 "$(field b-dashboard 4)" "b: hidden_total 29"
 assert_eq 28 "$(field c-fix-extend 4)" "c: hidden_total 28"
 assert_eq 0 "$(field c-fix-extend 5)" "c: planted_found 0 (original site)"
 assert_eq NA "$(field c-fix-extend 7)" "escaped_bugs NA when review skipped"
+assert_eq NA "$(field c-fix-extend 10)" "contaminated NA without a run audit"
 grid="$dry/_score/plain-claude/c-fix-extend/grid.json"
 passing="$(/usr/bin/jq -r '[.ids | to_entries[] | select(.value.ok) | .key] | sort | join(" ")' "$grid" 2>/dev/null)"
 assert_eq "C-41 C-44 C-45 C-46 C-R1 C-R2" "$passing" "c: original site passes exactly C-R1 C-R2 C-41 C-44 C-45 C-46"
 assert_eq 6 "$(field c-fix-extend 3)" "c: hidden_pass 6"
+assert_eq "superpowers-only,c-fix-extend,0,28,NA,NA,NA,NA,NA,NA" "$(row superpowers-only c-fix-extend)" "copy failure: row with the real hidden_total"
 assert_eq "" "$(git -C "$repo" status --porcelain -- bench/judge)" "judge folder untouched"
+assert_eq no "$([ -e "$repo/bench/judge/test-results" ] || [ -e "$repo/bench/judge/last-run.json" ] && echo yes || echo no)" "no Playwright output inside the judge"
 assert_eq 0 "$(cd "$repo" && shasum -a 256 -c bench/judge.sha256 >/dev/null 2>&1; echo $?)" "real judge still verifies"
 
 finish_tests

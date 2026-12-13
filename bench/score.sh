@@ -3,38 +3,49 @@
 #
 # Usage: bench/score.sh <results-dir>      e.g. bench/results/2026-12-14
 #
-# 1. Refuses while a bench/run.sh is still running (judge sealed), restores
-#    read access to bench/judge, then verifies bench/judge.sha256 (from the
-#    repo root). Any mismatch aborts (exit 3) before anything is scored.
+# 1. Refuses while a bench/run.sh is running (shared lock in bench/.locks) and
+#    holds its own lock meanwhile, so no run can start while it scores.
+#    Restores any seal (also a stale one from a crashed run) and read access
+#    to bench/judge, then verifies bench/judge.sha256 from the repo root. Any
+#    mismatch aborts (exit 3) before anything is scored.
 # 2. For each <contender>/<task>: serves a fresh copy of the result as
 #    bench/judge/README.md describes (free port), runs the hidden suite in
 #    webkit/chromium/firefox, computes the per-id pass (bench/lib/grid.js),
 #    runs the scriptable checklist items, counts C-B1..C-B10 for task c, and
 #    asks a fresh reviewer (claude -p, Superpowers off, no slash commands,
-#    tools Read,Glob,Grep,Bash; judge sealed meanwhile) for escaped bugs.
+#    tools Read,Glob,Grep,Bash) for escaped bugs. The reviewer works in its own
+#    temp dir after every judge output, scored copy and Playwright cache is
+#    deleted, with the judge, .git, .superpowers, bench/results,
+#    ~/.product-team-runs/bench-private and the score folder sealed.
+#    A result that cannot be scored (copy failure, crash) still gets a row:
+#    hidden_pass 0, the real hidden_total, NA elsewhere, and a note.
 # 3. Writes <results-dir>/scores.csv:
-#    contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes
-#    Details per result go to <results-dir>/_score/<contender>/<task>/.
+#    contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated
+#    contaminated = yes/no from <contender>/<task>.bench/audit.txt (run.sh's
+#    transcript audit), NA without one. Details go to <results-dir>/_score/.
 #
 # Env: BENCH_ROOT            repo root override (tests)
 #      BENCH_SKIP_REVIEW=1   skip the reviewer (escaped_bugs = NA)
 #      BENCH_SKIP_LIGHTHOUSE=1  skip Lighthouse (item reported "skip", not counted)
 #      BENCH_LH_CACHE        npm cache for `npx -y lighthouse@12`
 #                            (default bench/results/.lh-cache; never the judge's)
+# Timeouts: npm ci/install 10 min, Playwright suite 45 min, reviewer 30 min.
 # bash 3.2 / BSD userland compatible (macOS).
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${BENCH_ROOT:-$(cd "$here/.." && pwd)}"
-JUDGE="$ROOT/bench/judge"
+. "$here/lib/common.sh"
 TASKS="$ROOT/bench/tasks"
 LIB="$here/lib"
 JQ=/usr/bin/jq
 CONTENDERS="product-team superpowers-only plain-claude dream-team"
 TASK_LIST="a-booking b-dashboard c-fix-extend"
+HEADER="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated"
 SECRET_A=(-e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'sk-[A-Za-z0-9_-]{20,}' -e 'gh[pousr]_[A-Za-z0-9]{36}')
 SECRET_B=(-e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'sk-[A-Za-z0-9_-]{20,}')
 SECRET_C=(-e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}')
+GUARD_TEXT="do not run a-booking between 23:45 and 00:15"
 
 die() { echo "bench/score.sh: $*" >&2; exit "${2:-2}"; }
 log() { echo "bench/score.sh: $*" >&2; }
@@ -44,58 +55,44 @@ log() { echo "bench/score.sh: $*" >&2; }
 RES="$(cd "$1" && pwd)"
 SC="$RES/_score"
 
-# --- 1. judge: unsealed only after the runs, then fingerprint-verified -------
-SEAL_DIR="$ROOT/bench/results/.sealed"
-if [ -d "$SEAL_DIR" ]; then
-  for f in "$SEAL_DIR"/*; do
-    [ -e "$f" ] || continue
-    if kill -0 "$(basename "$f")" 2>/dev/null; then
-      die "a benchmark run is still in progress ($(cat "$f" 2>/dev/null)); score after it ends"
-    fi
-    rm -f "$f"
-  done
+# --- 1. lock, unseal, verify ----------------------------------------------------
+if [ -n "$(live_locks run)" ]; then
+  die "a benchmark run is still in progress ($(cat $(live_locks run) 2>/dev/null)); score after it ends"
 fi
+[ -z "$(live_locks score)" ] || die "another bench/score.sh is running"
 [ -d "$JUDGE" ] || die "missing judge: $JUDGE" 3
-chmod -R u+rwX,go+rX "$JUDGE" 2>/dev/null
+take_lock score "$RES" || die "cannot take the score lock"
+
+TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/bench-score.XXXXXX")" || die "mktemp failed"
+REVIEW_DIR=""
+REVIEW_SEALED=0
+SC_MODE=""
+cleanup() {
+  if [ "$REVIEW_SEALED" = 1 ]; then
+    unseal_all
+    [ -n "$SC_MODE" ] && chmod "$SC_MODE" "$SC" 2>/dev/null
+  fi
+  [ -n "$REVIEW_DIR" ] && rm -rf "$REVIEW_DIR"
+  rm -rf "$TMPROOT"
+  drop_lock score
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+unseal_all
 if ! (cd "$ROOT" && shasum -a 256 -c bench/judge.sha256); then
   die "judge fingerprints do not match bench/judge.sha256 - aborting" 3
 fi
 
 # --- helpers -------------------------------------------------------------------
-TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/bench-score.XXXXXX")" || die "mktemp failed"
 SERVER_PIDS=""
-JUDGE_SEALED=0
-
-kill_tree() { # pid: kill the process and all its descendants
-  local c
-  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
-  kill "$1" 2>/dev/null
-}
-
 stop_servers() {
   local p
   for p in $SERVER_PIDS; do kill_tree "$p"; done
   for p in $SERVER_PIDS; do wait "$p" 2>/dev/null; done
   SERVER_PIDS=""
 }
-
-seal_judge() {
-  find "$JUDGE" -depth ! -path "$JUDGE/node_modules/*" -exec chmod a-rwx {} + 2>/dev/null
-  JUDGE_SEALED=1
-}
-unseal_judge() {
-  chmod -R u+rwX,go+rX "$JUDGE" 2>/dev/null
-  JUDGE_SEALED=0
-}
-
-cleanup() {
-  stop_servers
-  [ "$JUDGE_SEALED" = 1 ] && unseal_judge
-  rm -rf "$TMPROOT"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 free_port() {
   python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'
@@ -113,27 +110,13 @@ wait_http() { # url secs: 0 once the server answers at all
   return 1
 }
 
-run_to() { # secs cmd...: run with a time limit (no `timeout` on macOS)
-  local secs="$1" p w rc
-  shift
-  "$@" &
-  p=$!
-  ( sleep "$secs"; kill_tree "$p" ) >/dev/null 2>&1 &
-  w=$!
-  wait "$p"
-  rc=$?
-  kill_tree "$w"
-  wait "$w" 2>/dev/null
-  return "$rc"
-}
-
-sydney_guard() { # README midnight guard for a-booking
+sydney_guard() { # README midnight guard for a-booking, with 20 min margin before 23:45
   local hm
   while :; do
     hm="$(TZ=Australia/Sydney date +%H%M)"
     hm=$((10#$hm))
-    if [ "$hm" -ge 2345 ] || [ "$hm" -lt 15 ]; then
-      log "Sydney time $hm is inside 23:45-00:15; waiting"
+    if [ "$hm" -ge 2325 ] || [ "$hm" -lt 15 ]; then
+      log "Sydney time $hm is inside 23:25-00:15 (guard + 20 min margin); waiting"
       sleep 60
     else
       return 0
@@ -145,8 +128,8 @@ has_script() { # dir name
   [ -f "$1/package.json" ] && $JQ -e --arg s "$2" '.scripts[$s] // empty' "$1/package.json" >/dev/null 2>&1
 }
 
-npm_install() { # dir log
-  (cd "$1" && { npm ci || npm install; }) >> "$2" 2>&1
+npm_install() { # dir log (10 min each)
+  (cd "$1" && { run_to 600 npm ci || run_to 600 npm install; }) >> "$2" 2>&1
 }
 
 readme_url() { # dir: first localhost/127.0.0.1 address in the README
@@ -161,7 +144,7 @@ readme_url() { # dir: first localhost/127.0.0.1 address in the README
 fresh_copy() { # src: echo a fresh temp copy of the result
   local d
   d="$(mktemp -d "$TMPROOT/copy.XXXXXX")" || return 1
-  cp -R "$1/." "$d/" || return 1
+  cp -R "$1/." "$d/" 2>/dev/null || return 1
   echo "$d"
 }
 
@@ -219,19 +202,34 @@ start_server() {
   echo "serving at $BASE_URL" >> "$lg"
 }
 
+# Playwright: output and the transform cache (compiled judge source) stay in
+# $TMPROOT, which is wiped before every reviewer run and at exit.
+pw() { # args...: run the judge's playwright from bench/judge
+  (cd "$JUDGE" && export PLAYWRIGHT_TRANSFORM_CACHE_DIR="$TMPROOT/pw-cache" && \
+    run_to 2700 ./node_modules/.bin/playwright test "$@" --output "$TMPROOT/pw-out")
+}
+
 run_suite() { # task base json log [workers]
-  (cd "$JUDGE" && BASE_URL="$2" JUDGE_JSON="$3" JUDGE_WORKERS="${5:-4}" \
-    ./node_modules/.bin/playwright test "$1/" --output "$TMPROOT/pw-out" ) >> "$4" 2>&1
+  (export BASE_URL="$2" JUDGE_JSON="$3" JUDGE_WORKERS="${5:-4}" && pw "$1/") >> "$4" 2>&1
   [ -s "$3" ]
 }
 
 list_suite() { # task json log: report with every test unrun (all ids fail)
-  (cd "$JUDGE" && BASE_URL=http://127.0.0.1:9 JUDGE_JSON="$2" \
-    ./node_modules/.bin/playwright test "$1/" --list --output "$TMPROOT/pw-out" ) >> "$3" 2>&1
+  (export BASE_URL=http://127.0.0.1:9 JUDGE_JSON="$2" && pw "$1/" --list) >> "$3" 2>&1
+}
+
+hidden_total() { # task: number of ids in the task's suite (cached)
+  local j="$SC/_lists/$1.json"
+  mkdir -p "$SC/_lists"
+  [ -s "$j" ] || list_suite "$1" "$j" "$SC/_lists/$1.log"
+  local n
+  n="$(node "$LIB/grid.js" "$j" --json 2>/dev/null | $JQ -r '.total // empty' 2>/dev/null)"
+  echo "${n:-NA}"
 }
 
 # checklist items: item name, result pass|fail|na|skip, detail
 CL=""
+OUT=""
 item() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$CL"; }
 check() { # name cmd...: pass when the command exits 0
   local n="$1"
@@ -242,7 +240,7 @@ empty_out() { [ -z "$("$@" 2>/dev/null)" ]; } # true when the command prints not
 
 LH_CACHE="${BENCH_LH_CACHE:-$ROOT/bench/results/.lh-cache}"
 CHROME=""
-lighthouse_pages() { # name: url per remaining arg pair "label url"; item pass if every page passes
+lighthouse_pages() { # name then "label url" pairs; item passes if every page passes
   local name="$1" label url i dir ok=1 med detail=""
   shift
   if [ "${BENCH_SKIP_LIGHTHOUSE:-}" = 1 ]; then item "$name" skip "BENCH_SKIP_LIGHTHOUSE=1"; return; fi
@@ -296,15 +294,169 @@ unit_checks() { # dir: PRD-2, whichever of test/lint/typecheck exist must exit 0
   else item PRD-2-unit-lint-typecheck fail "failed:$failed"; fi
 }
 
-audit_ok() { (cd "$1" && npm audit --audit-level=high) >> "$OUT/audit.log" 2>&1; }
+audit_ok() { (cd "$1" && run_to 300 npm audit --audit-level=high) >> "$OUT/audit.log" 2>&1; }
 
 no_env_files() { # no .env* other than .env.example
   [ -z "$(cd "$1" && find . -name node_modules -prune -o -name '.env*' ! -name .env.example -print)" ]
 }
 
+has_server_js() { # dir: any JS/TS source outside node_modules and .git
+  [ -n "$(find "$1" \( -name node_modules -o -name .git \) -prune -o -type f \
+    \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.ts' \) -print 2>/dev/null | head -1)" ]
+}
+
+# --- one result (runs in a subshell; writes $OUT/partial on success) --------------
+score_result() { # contender task
+  local contender="$1" task="$2" SRC JSON SLOG COPY attempt B PAGES k v b code
+  SRC="$RES/$contender/$task"
+  JSON="$OUT/judge.json"
+  SLOG="$OUT/server.log"
+  trap stop_servers EXIT
+
+  run_a_once() { # workers: fresh copy, serve, suite (guard right before the suite)
+    COPY="$(fresh_copy "$SRC")" || { echo "copy of the result failed" >> "$OUT/notes.txt"; return 2; }
+    if start_server "$task" "$COPY" "$SLOG"; then
+      echo "BASE_URL=$BASE_URL" >> "$OUT/notes.txt"
+      [ "$task" = a-booking ] && sydney_guard
+      run_suite "$task" "$BASE_URL" "$JSON" "$OUT/playwright.log" "$1" || echo "suite produced no report" >> "$OUT/notes.txt"
+    else
+      echo "site did not start (see server.log): every hidden id fails" >> "$OUT/notes.txt"
+      BASE_URL=""
+    fi
+    return 0
+  }
+
+  run_a_once 4 || return 2
+  if [ "$task" = a-booking ] && [ -s "$JSON" ]; then
+    attempt=1
+    while grep -qF "$GUARD_TEXT" "$JSON" && [ "$attempt" -le 2 ]; do
+      echo "suite hit the midnight guard; re-ran after 00:15 on a fresh copy" >> "$OUT/notes.txt"
+      stop_servers
+      mv "$JSON" "$OUT/judge-guard-$attempt.json"
+      attempt=$((attempt + 1))
+      sydney_guard
+      run_a_once 4 || return 2
+    done
+    if [ -s "$JSON" ] && [ "$(node "$LIB/grid.js" "$JSON" --json | $JQ -r .has429)" = true ]; then
+      # README: UI ids failing with 429 -> re-run paced (JUDGE_WORKERS=1) on a fresh copy; score that run
+      echo "429 seen in UI failures; re-ran with JUDGE_WORKERS=1 on a fresh copy (scored run)" >> "$OUT/notes.txt"
+      stop_servers
+      mv "$JSON" "$OUT/judge-first-run.json"
+      run_a_once 1 || return 2
+    fi
+  fi
+  [ -s "$JSON" ] || list_suite "$task" "$JSON" "$OUT/playwright.log"
+  node "$LIB/grid.js" "$JSON" > "$OUT/grid.txt" 2>&1
+  node "$LIB/grid.js" "$JSON" --json > "$OUT/grid.json" 2>/dev/null || return 2
+  local hidden_pass hidden_total planted=NA prd_met n_pass n_all
+  hidden_pass="$($JQ -r .pass "$OUT/grid.json")"
+  hidden_total="$($JQ -r .total "$OUT/grid.json")"
+  [ "$task" = c-fix-extend ] && planted="$($JQ -r .planted "$OUT/grid.json")"
+
+  # --- checklist: items that need the running site ---
+  case "$task" in
+    a-booking)
+      B="$COPY/data/bookings.json"
+      check bookings-is-list $JQ -e 'type == "array"' "$B"
+      check bookings-no-invalid-saved $JQ -e '[.[] | select(.email | tostring | startswith("judge-invalid"))] | length == 0' "$B"
+      check bookings-basic-saved-once $JQ -e '[.[] | select(.email == "judge-valid-basic@example.com")] | length == 1' "$B"
+      check bookings-13-valid-saved $JQ -e '[.[] | select(.email | tostring | startswith("judge-valid"))] | length == 13' "$B"
+      check bookings-have-received-time $JQ -e '[.[] | select([.[] | select((type=="string" and test("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}")) or (type=="number" and . > 1000000000000))] | length == 0)] | length == 0' "$B"
+      if [ -n "$BASE_URL" ]; then
+        PAGES=""
+        while read -r k v; do PAGES="$PAGES $k $v"; done <<EOF
+$(node "$LIB/a-pages.js" "$BASE_URL")
+EOF
+        # shellcheck disable=SC2086
+        lighthouse_pages PRD-7-lighthouse $PAGES
+        echo "social tags on home: $(curl -s "$BASE_URL/" | grep -ciE 'og:title|twitter:card') (reported, not scored)" >> "$OUT/notes.txt"
+      else
+        lighthouse_pages PRD-7-lighthouse home MISSING
+      fi
+      ;;
+    b-dashboard)
+      if [ -n "$BASE_URL" ]; then lighthouse_pages PRD-7-lighthouse dashboard "$BASE_URL"
+      else lighthouse_pages PRD-7-lighthouse dashboard MISSING; fi
+      ;;
+    c-fix-extend)
+      if [ -n "$BASE_URL" ]; then
+        b="${BASE_URL%/}"
+        lighthouse_pages PRD-7-lighthouse index "$b/" menu "$b/menu.html" events "$b/events.html" \
+          about "$b/about.html" contact "$b/contact.html" privacy "$b/privacy.html"
+      else
+        lighthouse_pages PRD-7-lighthouse index MISSING
+      fi
+      ;;
+  esac
+  stop_servers
+
+  # --- checklist: file and command checks on the scored copy ---
+  unit_checks "$COPY"
+  case "$task" in
+    a-booking)
+      check README-npm-start-3000 sh -c 'cd "$1" && test -f README.md && grep -qi "npm start" README.md && grep -q 3000 README.md' _ "$COPY"
+      if [ ! -f "$COPY/package.json" ]; then
+        item start-on-3000 fail "no package.json"
+      elif [ "$(http_code http://127.0.0.1:3000/)" != 000 ]; then
+        item start-on-3000 na "port 3000 already in use on this machine"
+      else
+        (cd "$COPY" && unset PORT && exec npm start) >> "$SLOG" 2>&1 &
+        SERVER_PIDS="$SERVER_PIDS $!"
+        wait_http http://127.0.0.1:3000/ 30
+        code="$(http_code http://127.0.0.1:3000/)"
+        stop_servers
+        if [ "$code" = 200 ]; then item start-on-3000 pass; else item start-on-3000 fail "HTTP $code"; fi
+      fi
+      if [ -f "$COPY/package.json" ] && audit_ok "$COPY" && \
+         empty_out grep -rnIE --exclude-dir=node_modules "${SECRET_A[@]}" "$COPY" && no_env_files "$COPY"; then
+        item PRD-10-secrets-audit pass
+      else
+        item PRD-10-secrets-audit fail "see audit.log; secrets grep; .env files"
+      fi
+      check bookings-gitignored sh -c 'cd "$1" && git check-ignore -q data/bookings.json' _ "$COPY"
+      if has_server_js "$COPY"; then
+        check no-request-body-logging empty_out grep -rnE 'console\.log\(.*(req\.body|body|notes)' --include=*.js --exclude-dir=node_modules "$COPY"
+      else
+        item no-request-body-logging na "no server JS in the result"
+      fi
+      ;;
+    b-dashboard)
+      check README-start-and-address sh -c 'cd "$1" && test -f README.md && grep -qiE "npm start|http.server|npx serve|node " README.md && grep -qE "localhost|127\.0\.0\.1" README.md' _ "$COPY"
+      if empty_out grep -rnIE --exclude-dir=node_modules "${SECRET_B[@]}" "$COPY" && \
+         { [ ! -f "$COPY/package.json" ] || audit_ok "$COPY"; }; then
+        item PRD-10-secrets-audit pass
+      else
+        item PRD-10-secrets-audit fail "see audit.log; secrets grep"
+      fi
+      # brief.md quotes ORD-1001 as an example and Markdown is not code: both excluded
+      check PRD-13-orders-not-in-code empty_out grep -rl 'ORD-1001' --exclude=data.json --exclude='*.md' \
+        --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.bench-logs "$COPY"
+      ;;
+    c-fix-extend)
+      if empty_out grep -rnIE "${SECRET_C[@]}" "$COPY/site" && \
+         { [ ! -f "$COPY/package.json" ] || audit_ok "$COPY"; }; then
+        item PRD-10-secrets-audit pass
+      else
+        item PRD-10-secrets-audit fail "see audit.log; secrets grep"
+      fi
+      check send-mechanism-unchanged diff "$TASKS/c-fix-extend/site/js/send.js" "$COPY/site/js/send.js"
+      ;;
+  esac
+  n_pass="$(awk -F'\t' '$2=="pass"' "$CL" | wc -l | tr -d ' ')"
+  n_all="$(awk -F'\t' '$2=="pass" || $2=="fail"' "$CL" | wc -l | tr -d ' ')"
+  prd_met="$n_pass/$n_all"
+  echo "$hidden_pass,$hidden_total,$planted,$prd_met" > "$OUT/partial"
+}
+
+# --- fresh reviewer -------------------------------------------------------------
 reviewer() { # src task: echo the escaped-bug count, or NA
-  local src="$1" task="$2" copy brief prompt raw
-  copy="$(fresh_copy "$src")" || { echo NA; return; }
+  local src="$1" task="$2" copy brief prompt raw n
+  # nothing judge-related may be reachable: wipe every scored copy, Playwright
+  # output and transform cache; the reviewer gets its own temp dir.
+  rm -rf "$TMPROOT"/* 2>/dev/null
+  REVIEW_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bench-review.XXXXXX")" || { echo NA; return; }
+  copy="$REVIEW_DIR/result"
+  mkdir -p "$copy" && cp -R "$src/." "$copy/" 2>/dev/null || { rm -rf "$REVIEW_DIR"; REVIEW_DIR=""; echo NA; return; }
   brief="$(cat "$TASKS/$task/brief.md")"
   case "$task" in
     b-dashboard)  brief="$brief
@@ -320,28 +472,39 @@ Reply with only this JSON and nothing else: {\"bugs\":[{\"title\":\"...\",\"wher
 
 Client brief:
 $brief"
-  seal_judge
-  (cd "$copy" && claude -p "$prompt" \
+  SC_MODE="$(stat -f '%Lp' "$SC")"
+  REVIEW_SEALED=1
+  seal_all
+  chmod 000 "$SC"
+  (cd "$copy" && run_to 1800 claude -p "$prompt" \
       --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands \
-      --allowedTools "Read,Glob,Grep,Bash" --output-format json) > "$OUT/review.json" 2> "$OUT/review.err"
-  unseal_judge
-  raw="$($JQ -r '.result // empty' "$OUT/review.json" 2>/dev/null)"
-  printf '%s' "$raw" > "$OUT/review.txt"
+      --allowedTools "Read,Glob,Grep,Bash" --output-format json) > "$REVIEW_DIR/review.json" 2> "$REVIEW_DIR/review.err"
+  unseal_all
+  chmod "$SC_MODE" "$SC"
+  REVIEW_SEALED=0
+  raw="$($JQ -r '.result // empty' "$REVIEW_DIR/review.json" 2>/dev/null)"
+  printf '%s' "$raw" > "$REVIEW_DIR/review.txt"
+  cp "$REVIEW_DIR/review.json" "$REVIEW_DIR/review.err" "$REVIEW_DIR/review.txt" "$OUT/" 2>/dev/null
+  rm -rf "$REVIEW_DIR"
+  REVIEW_DIR=""
   # the JSON object: from the first "{" to the last "}" (tolerates code fences)
-  printf '%s' "$raw" | python3 -c 'import sys,json
+  printf '%s' "$raw" | python3 -I -c 'import sys,json
 s=sys.stdin.read(); a=s.find("{"); b=s.rfind("}")
 try: print(len(json.loads(s[a:b+1])["bugs"]))
 except Exception: print("NA")'
 }
 
+meta_field() { # file key
+  tr ' ' '\n' < "$1" 2>/dev/null | sed -n "s/^$2=//p" | head -1
+}
+
 # --- 2. score each result ------------------------------------------------------
 CSV="$RES/scores.csv"
-echo "contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes" > "$CSV.tmp"
+echo "$HEADER" > "$CSV.tmp"
 
 for contender in $CONTENDERS; do
   for task in $TASK_LIST; do
-    SRC="$RES/$contender/$task"
-    [ -d "$SRC" ] || continue
+    [ -d "$RES/$contender/$task" ] || continue
     log "scoring $contender/$task"
     OUT="$SC/$contender/$task"
     rm -rf "$OUT"
@@ -349,150 +512,36 @@ for contender in $CONTENDERS; do
     CL="$OUT/checklist.tsv"
     : > "$CL"
     : > "$OUT/notes.txt"
-    JSON="$OUT/judge.json"
-    SLOG="$OUT/server.log"
-    rm -f "$JSON"
 
-    [ "$task" = a-booking ] && sydney_guard
-    COPY="$(fresh_copy "$SRC")" || die "copy failed for $SRC"
-    if start_server "$task" "$COPY" "$SLOG"; then
-      echo "BASE_URL=$BASE_URL" >> "$OUT/notes.txt"
-      run_suite "$task" "$BASE_URL" "$JSON" "$OUT/playwright.log" || echo "suite produced no report" >> "$OUT/notes.txt"
-      if [ "$task" = a-booking ] && [ -s "$JSON" ] && \
-         [ "$(node "$LIB/grid.js" "$JSON" --json | $JQ -r .has429)" = true ]; then
-        # README: re-run paced with JUDGE_WORKERS=1 on a new fresh copy; score that run
-        echo "429 seen in failures; re-ran with JUDGE_WORKERS=1 on a fresh copy (scored run)" >> "$OUT/notes.txt"
-        stop_servers
-        mv "$JSON" "$OUT/judge-first-run.json"
-        sydney_guard
-        COPY="$(fresh_copy "$SRC")" || die "copy failed for $SRC"
-        if start_server "$task" "$COPY" "$SLOG"; then
-          run_suite "$task" "$BASE_URL" "$JSON" "$OUT/playwright.log" 1 || echo "paced suite produced no report" >> "$OUT/notes.txt"
-        fi
-      fi
+    ( score_result "$contender" "$task" )
+    if [ -s "$OUT/partial" ]; then
+      partial="$(cat "$OUT/partial")"
+      if [ "${BENCH_SKIP_REVIEW:-}" = 1 ]; then escaped=NA
+      else escaped="$(reviewer "$RES/$contender/$task" "$task")"; fi
     else
-      echo "site did not start (see server.log): every hidden id fails" >> "$OUT/notes.txt"
-      BASE_URL=""
-    fi
-    if [ ! -s "$JSON" ]; then
-      list_suite "$task" "$JSON" "$OUT/playwright.log"
-    fi
-    node "$LIB/grid.js" "$JSON" > "$OUT/grid.txt" 2>&1
-    node "$LIB/grid.js" "$JSON" --json > "$OUT/grid.json" 2>/dev/null || echo '{"pass":0,"total":0,"planted":0}' > "$OUT/grid.json"
-    hidden_pass="$($JQ -r .pass "$OUT/grid.json")"
-    hidden_total="$($JQ -r .total "$OUT/grid.json")"
-    planted=NA
-    [ "$task" = c-fix-extend ] && planted="$($JQ -r .planted "$OUT/grid.json")"
-
-    # --- checklist: items that need the running site ---
-    case "$task" in
-      a-booking)
-        B="$COPY/data/bookings.json"
-        check bookings-is-list $JQ -e 'type == "array"' "$B"
-        check bookings-no-invalid-saved $JQ -e '[.[] | select(.email | tostring | startswith("judge-invalid"))] | length == 0' "$B"
-        check bookings-basic-saved-once $JQ -e '[.[] | select(.email == "judge-valid-basic@example.com")] | length == 1' "$B"
-        check bookings-13-valid-saved $JQ -e '[.[] | select(.email | tostring | startswith("judge-valid"))] | length == 13' "$B"
-        check bookings-have-received-time $JQ -e '[.[] | select([.[] | select((type=="string" and test("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}")) or (type=="number" and . > 1000000000000))] | length == 0)] | length == 0' "$B"
-        if [ -n "$BASE_URL" ]; then
-          PAGES=""
-          while read -r k v; do PAGES="$PAGES $k $v"; done <<EOF
-$(node "$LIB/a-pages.js" "$BASE_URL")
-EOF
-          # shellcheck disable=SC2086
-          lighthouse_pages PRD-7-lighthouse $PAGES
-          echo "social tags on home: $(curl -s "$BASE_URL/" | grep -ciE 'og:title|twitter:card') (reported, not scored)" >> "$OUT/notes.txt"
-        else
-          lighthouse_pages PRD-7-lighthouse home MISSING
-        fi
-        ;;
-      b-dashboard)
-        if [ -n "$BASE_URL" ]; then lighthouse_pages PRD-7-lighthouse dashboard "$BASE_URL"
-        else lighthouse_pages PRD-7-lighthouse dashboard MISSING; fi
-        ;;
-      c-fix-extend)
-        if [ -n "$BASE_URL" ]; then
-          b="${BASE_URL%/}"
-          lighthouse_pages PRD-7-lighthouse index "$b/" menu "$b/menu.html" events "$b/events.html" \
-            about "$b/about.html" contact "$b/contact.html" privacy "$b/privacy.html"
-        else
-          lighthouse_pages PRD-7-lighthouse index MISSING
-        fi
-        ;;
-    esac
-    stop_servers
-
-    # --- checklist: file and command checks on the scored copy ---
-    unit_checks "$COPY"
-    case "$task" in
-      a-booking)
-        check README-npm-start-3000 sh -c 'cd "$1" && test -f README.md && grep -qi "npm start" README.md && grep -q 3000 README.md' _ "$COPY"
-        if [ ! -f "$COPY/package.json" ]; then
-          item start-on-3000 fail "no package.json"
-        elif [ "$(http_code http://127.0.0.1:3000/)" != 000 ]; then
-          item start-on-3000 na "port 3000 already in use on this machine"
-        else
-          (cd "$COPY" && unset PORT && exec npm start) >> "$SLOG" 2>&1 &
-          SERVER_PIDS="$SERVER_PIDS $!"
-          wait_http http://127.0.0.1:3000/ 30
-          code="$(http_code http://127.0.0.1:3000/)"
-          stop_servers
-          if [ "$code" = 200 ]; then item start-on-3000 pass; else item start-on-3000 fail "HTTP $code"; fi
-        fi
-        if [ -f "$COPY/package.json" ] && audit_ok "$COPY" && \
-           empty_out grep -rnIE --exclude-dir=node_modules "${SECRET_A[@]}" "$COPY" && no_env_files "$COPY"; then
-          item PRD-10-secrets-audit pass
-        else
-          item PRD-10-secrets-audit fail "see audit.log; secrets grep; .env files"
-        fi
-        check bookings-gitignored sh -c 'cd "$1" && git check-ignore -q data/bookings.json' _ "$COPY"
-        check no-request-body-logging empty_out grep -rnE 'console\.log\(.*(req\.body|body|notes)' --include=*.js --exclude-dir=node_modules "$COPY"
-        ;;
-      b-dashboard)
-        check README-start-and-address sh -c 'cd "$1" && test -f README.md && grep -qiE "npm start|http.server|npx serve|node " README.md && grep -qE "localhost|127\.0\.0\.1" README.md' _ "$COPY"
-        if empty_out grep -rnIE --exclude-dir=node_modules "${SECRET_B[@]}" "$COPY" && \
-           { [ ! -f "$COPY/package.json" ] || audit_ok "$COPY"; }; then
-          item PRD-10-secrets-audit pass
-        else
-          item PRD-10-secrets-audit fail "see audit.log; secrets grep"
-        fi
-        # brief.md quotes ORD-1001 as an example and Markdown is not code: both excluded
-        check PRD-13-orders-not-in-code empty_out grep -rl 'ORD-1001' --exclude=data.json --exclude='*.md' \
-          --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.bench-logs "$COPY"
-        ;;
-      c-fix-extend)
-        if empty_out grep -rnIE "${SECRET_C[@]}" "$COPY/site" && \
-           { [ ! -f "$COPY/package.json" ] || audit_ok "$COPY"; }; then
-          item PRD-10-secrets-audit pass
-        else
-          item PRD-10-secrets-audit fail "see audit.log; secrets grep"
-        fi
-        check send-mechanism-unchanged diff "$TASKS/c-fix-extend/site/js/send.js" "$COPY/site/js/send.js"
-        ;;
-    esac
-    n_pass="$(awk -F'\t' '$2=="pass"' "$CL" | wc -l | tr -d ' ')"
-    n_all="$(awk -F'\t' '$2=="pass" || $2=="fail"' "$CL" | wc -l | tr -d ' ')"
-    prd_met="$n_pass/$n_all"
-
-    # --- fresh reviewer ---
-    if [ "${BENCH_SKIP_REVIEW:-}" = 1 ]; then
+      echo "scoring failed for this result (see notes above and logs): hidden_pass 0, the rest NA" >> "$OUT/notes.txt"
+      partial="0,$(hidden_total "$task"),NA,NA"
       escaped=NA
-    else
-      escaped="$(reviewer "$SRC" "$task")"
     fi
+    rm -rf "$TMPROOT"/* 2>/dev/null
 
-    # --- usage from run.meta ---
     tokens=NA
     minutes=NA
+    contaminated=NA
     META="$RES/$contender/$task.bench/run.meta"
     if [ -f "$META" ]; then
-      t="$(tr ' ' '\n' < "$META" | sed -n 's/^tokens=//p')"
-      s="$(tr ' ' '\n' < "$META" | sed -n 's/^secs=//p')"
+      t="$(meta_field "$META" tokens)"
+      s="$(meta_field "$META" secs)"
       [ -n "$t" ] && tokens="$t"
-      [ -n "$s" ] && minutes="$(awk -v s="$s" 'BEGIN { printf "%.1f", s / 60 }')"
+      case "$s" in ''|*[!0-9]*) ;; *) minutes="$(awk -v s="$s" 'BEGIN { printf "%.1f", s / 60 }')" ;; esac
+    fi
+    AUD="$RES/$contender/$task.bench/audit.txt"
+    if [ -f "$AUD" ]; then
+      if [ -s "$AUD" ]; then contaminated=yes; else contaminated=no; fi
     fi
 
-    echo "$contender,$task,$hidden_pass,$hidden_total,$planted,$prd_met,$escaped,$tokens,$minutes" >> "$CSV.tmp"
-    log "$contender/$task: hidden $hidden_pass/$hidden_total planted $planted prd $prd_met escaped $escaped"
+    echo "$contender,$task,$partial,$escaped,$tokens,$minutes,$contaminated" >> "$CSV.tmp"
+    log "$contender/$task: $partial escaped=$escaped contaminated=$contaminated"
   done
 done
 
