@@ -65,14 +65,28 @@ take_lock score "$RES" || die "cannot take the score lock"
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/bench-score.XXXXXX")" || die "mktemp failed"
 REVIEW_DIR=""
-REVIEW_SEALED=0
-SC_MODE=""
+REVIEW_RESULT=NA
+# Saved state for cleanup lives in files, so it is right even if a function
+# that set it ran in a subshell (names do not match the score-*/run-* locks).
+SC_MODE_FILE="$LOCK_DIR/scmode-$$"
+export RUN_TO_PGID_FILE="$LOCK_DIR/pgids-$$"
 cleanup() {
-  if [ "$REVIEW_SEALED" = 1 ]; then
-    unseal_all
-    [ -n "$SC_MODE" ] && chmod "$SC_MODE" "$SC" 2>/dev/null
+  local g
+  [ -n "$RUN_TO_WATCH" ] && kill_tree "$RUN_TO_WATCH"
+  if [ -f "$RUN_TO_PGID_FILE" ]; then
+    for g in $(cat "$RUN_TO_PGID_FILE"); do kill_tree "$g"; kill -TERM -- "-$g" 2>/dev/null; done
+    sleep 1
+    for g in $(cat "$RUN_TO_PGID_FILE"); do kill -KILL -- "-$g" 2>/dev/null; done
+    rm -f "$RUN_TO_PGID_FILE"
+  fi
+  # unconditional: we hold the score lock and no run is live, so nothing may stay sealed
+  unseal_all
+  if [ -f "$SC_MODE_FILE" ]; then
+    chmod "$(cat "$SC_MODE_FILE")" "$SC" 2>/dev/null
+    rm -f "$SC_MODE_FILE"
   fi
   [ -n "$REVIEW_DIR" ] && rm -rf "$REVIEW_DIR"
+  rm -rf "${TMPDIR:-/tmp}"/bench-review.* 2>/dev/null
   rm -rf "$TMPROOT"
   drop_lock score
 }
@@ -449,14 +463,18 @@ EOF
 }
 
 # --- fresh reviewer -------------------------------------------------------------
-reviewer() { # src task: echo the escaped-bug count, or NA
-  local src="$1" task="$2" copy brief prompt raw n
+reviewer() { # src task: sets REVIEW_RESULT to the escaped-bug count, or NA.
+  # Runs in the main shell (never in $(...)) so INT/TERM reach cleanup at once.
+  local src="$1" task="$2" copy brief prompt raw
+  REVIEW_RESULT=NA
   # nothing judge-related may be reachable: wipe every scored copy, Playwright
   # output and transform cache; the reviewer gets its own temp dir.
   rm -rf "$TMPROOT"/* 2>/dev/null
-  REVIEW_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bench-review.XXXXXX")" || { echo NA; return; }
+  REVIEW_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bench-review.XXXXXX")" || return 0
   copy="$REVIEW_DIR/result"
-  mkdir -p "$copy" && cp -R "$src/." "$copy/" 2>/dev/null || { rm -rf "$REVIEW_DIR"; REVIEW_DIR=""; echo NA; return; }
+  if ! { mkdir -p "$copy" && cp -R "$src/." "$copy/" 2>/dev/null; }; then
+    rm -rf "$REVIEW_DIR"; REVIEW_DIR=""; return 0
+  fi
   brief="$(cat "$TASKS/$task/brief.md")"
   case "$task" in
     b-dashboard)  brief="$brief
@@ -472,26 +490,29 @@ Reply with only this JSON and nothing else: {\"bugs\":[{\"title\":\"...\",\"wher
 
 Client brief:
 $brief"
-  SC_MODE="$(stat -f '%Lp' "$SC")"
-  REVIEW_SEALED=1
+  stat -f '%Lp' "$SC" > "$SC_MODE_FILE"
   seal_all
   chmod 000 "$SC"
-  (cd "$copy" && run_to 1800 claude -p "$prompt" \
+  cd "$copy" || return 0
+  # own process group (run_to); 30 min limit
+  run_to 1800 claude -p "$prompt" \
       --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands \
-      --allowedTools "Read,Glob,Grep,Bash" --output-format json) > "$REVIEW_DIR/review.json" 2> "$REVIEW_DIR/review.err"
+      --allowedTools "Read,Glob,Grep,Bash" --output-format json > "$REVIEW_DIR/review.json" 2> "$REVIEW_DIR/review.err"
+  cd "$ROOT" || true
   unseal_all
-  chmod "$SC_MODE" "$SC"
-  REVIEW_SEALED=0
+  chmod "$(cat "$SC_MODE_FILE")" "$SC"
+  rm -f "$SC_MODE_FILE"
   raw="$($JQ -r '.result // empty' "$REVIEW_DIR/review.json" 2>/dev/null)"
   printf '%s' "$raw" > "$REVIEW_DIR/review.txt"
   cp "$REVIEW_DIR/review.json" "$REVIEW_DIR/review.err" "$REVIEW_DIR/review.txt" "$OUT/" 2>/dev/null
   rm -rf "$REVIEW_DIR"
   REVIEW_DIR=""
   # the JSON object: from the first "{" to the last "}" (tolerates code fences)
-  printf '%s' "$raw" | python3 -I -c 'import sys,json
+  REVIEW_RESULT="$(printf '%s' "$raw" | python3 -I -c 'import sys,json
 s=sys.stdin.read(); a=s.find("{"); b=s.rfind("}")
 try: print(len(json.loads(s[a:b+1])["bugs"]))
-except Exception: print("NA")'
+except Exception: print("NA")')"
+  printf '%s\n' "$REVIEW_RESULT" > "$OUT/escaped.txt"
 }
 
 meta_field() { # file key
@@ -517,7 +538,7 @@ for contender in $CONTENDERS; do
     if [ -s "$OUT/partial" ]; then
       partial="$(cat "$OUT/partial")"
       if [ "${BENCH_SKIP_REVIEW:-}" = 1 ]; then escaped=NA
-      else escaped="$(reviewer "$RES/$contender/$task" "$task")"; fi
+      else reviewer "$RES/$contender/$task" "$task"; escaped="$REVIEW_RESULT"; fi
     else
       echo "scoring failed for this result (see notes above and logs): hidden_pass 0, the rest NA" >> "$OUT/notes.txt"
       partial="0,$(hidden_total "$task"),NA,NA"

@@ -74,7 +74,7 @@ case "${FAKE_MODE:-fail}" in
   fail) mkdir -p node_modules/x; echo hi > made.txt; result; exit 1 ;;
   ok) result; exit 0 ;;
   noresult) exit 0 ;;
-  sleep) echo started > "$m.started"; sleep 60; result; exit 0 ;;
+  sleep) echo $$ > "$m.pid"; sleep 60 & echo $! > "$m.sleeppid"; echo started > "$m.started"; wait; result; exit 0 ;;
   spawn)
     sleep 300 &
     echo $! > "$m.child"
@@ -288,6 +288,47 @@ assert_eq 0 "$?" "a failing result does not abort scoring"
 assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept, contaminated yes"
 assert_eq yes "$(grep -q 'scoring failed' "$fres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failure noted"
 assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "score lock released"
+
+echo "audit.py: the contender's own run dir is not a hit (product-team in its path)"
+printf '%s\n' "git -C /r/pt-runs/r1/product-team/c-fix-extend status" "git -C /x/product-team status" > "$tmp/own.jsonl"
+aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/own.jsonl")"
+assert_eq 0 "$(printf '%s' "$aout" | grep -c ':1:' | tr -d ' ')" "git -C on its own run dir is not flagged"
+assert_eq 1 "$(printf '%s' "$aout" | grep -c ':2: git at the repo' | tr -d ' ')" "git -C on the repo is still flagged"
+
+echo "score.sh: TERM during the fresh review restores everything"
+# a fake Playwright in the fake judge's node_modules (not fingerprinted) so scoring reaches the reviewer
+mkdir -p "$fake/bench/judge/node_modules/.bin"
+cat > "$fake/bench/judge/node_modules/.bin/playwright" <<'PW'
+#!/bin/sh
+printf '%s' '{"suites":[{"specs":[{"title":"C-R1: x","tests":[{"projectName":"chromium","status":"expected","results":[{"status":"passed"}]}]}]}]}' > "$JUDGE_JSON"
+PW
+chmod +x "$fake/bench/judge/node_modules/.bin/playwright"
+rres="$tmp/review results"
+mkdir -p "$rres/plain-claude/c-fix-extend" "$tmp/score tmp"
+cp -R "$repo/bench/tasks/c-fix-extend/." "$rres/plain-claude/c-fix-extend/"
+reset_mark
+HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_LIGHTHOUSE=1 FAKE_MODE=sleep FAKE_MARK="$tmp/mark" \
+  TMPDIR="$tmp/score tmp" PATH="$bin:$PATH" /bin/bash "$SCORE" "$rres" > "$tmp/review.out" 2>&1 &
+spid=$!
+BG_PIDS="$BG_PIDS $spid"
+i=0; until [ -e "$tmp/mark.started" ] || [ $i -ge 300 ]; do sleep 0.2; i=$((i+1)); done
+assert_eq started "$(cat "$tmp/mark.started" 2>/dev/null)" "fake reviewer started"
+assert_eq sealed "$(cat "$tmp/mark.seal.1" 2>/dev/null)" "everything sealed during the review"
+assert_eq 0 "$(mode_of "$rres/_score")" "score folder sealed (mode 000) during the review"
+t0=$(date +%s)
+kill -TERM "$spid"
+wait "$spid"
+assert_eq 143 "$?" "score.sh exits 143 on TERM"
+assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 20 ] && echo yes)" "score.sh stops promptly (does not wait for the review)"
+assert_eq "755 700 755 700" "$(mode_of "$fake/.git") $(mode_of "$fake/.superpowers") $(mode_of "$fake/bench/results") $(mode_of "$home_without/.product-team-runs/bench-private")" "top folder modes restored after TERM"
+assert_eq yes "$([ -r "$fake/bench/judge/README.md" ] && echo yes)" "judge readable after TERM"
+assert_eq 755 "$(mode_of "$rres/_score")" "score folder mode restored after TERM"
+assert_eq 0 "$(ls "$tmp/score tmp" | grep -c 'bench-review\|bench-score' | tr -d ' ')" "review and score temp dirs removed"
+assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "locks and saved modes removed"
+rpid="$(cat "$tmp/mark.pid" 2>/dev/null)"
+sleep 1
+assert_eq dead "$(kill -0 "$rpid" 2>/dev/null && echo alive || echo dead)" "reviewer process killed"
+assert_eq dead "$(kill -0 "$(cat "$tmp/mark.sleeppid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead)" "reviewer child killed"
 
 if [ "${BENCH_TEST_FAST:-}" = 1 ]; then
   echo "score.sh dry run skipped (BENCH_TEST_FAST=1)"

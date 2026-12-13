@@ -18,19 +18,41 @@ kill_tree() { # pid: kill the process and all its descendants (children first)
   kill "$1" 2>/dev/null
 }
 
-run_to() { # secs cmd...: run with a time limit (no `timeout` on macOS); 124 on timeout
+# run_to secs cmd...: run an executable with a time limit (no `timeout` on
+# macOS); 124 on timeout. The command runs in its own process group (perl
+# setpgrp), and the whole group is killed on timeout and after it exits.
+# The pgid is appended to $RUN_TO_PGID_FILE (if set) so an EXIT trap can kill
+# it even when run_to was called from a subshell; RUN_TO_PID/RUN_TO_WATCH are
+# set while it runs (useful when called in the main shell).
+RUN_TO_PID=""
+RUN_TO_WATCH=""
+kill_group() { # pgid: TERM, then KILL, the whole process group
+  kill -TERM -- "-$1" 2>/dev/null || return 0
+  sleep 1
+  kill -KILL -- "-$1" 2>/dev/null
+  return 0
+}
+run_to() {
   local secs="$1" p w rc flag
   shift
   flag="$(mktemp "${TMPDIR:-/tmp}/bench-to.XXXXXX")"
   rm -f "$flag"
-  "$@" &
+  perl -e 'setpgrp(0, 0); exec @ARGV or die "exec $ARGV[0]: $!\n"' "$@" &
   p=$!
-  ( sleep "$secs"; : > "$flag"; kill_tree "$p" ) >/dev/null 2>&1 &
+  RUN_TO_PID=$p
+  [ -n "${RUN_TO_PGID_FILE:-}" ] && echo "$p" >> "$RUN_TO_PGID_FILE"
+  ( sleep "$secs"; : > "$flag"; kill_tree "$p"; kill_group "$p" ) >/dev/null 2>&1 &
   w=$!
+  RUN_TO_WATCH=$w
   wait "$p"
   rc=$?
   kill_tree "$w"
   wait "$w" 2>/dev/null
+  kill -KILL -- "-$p" 2>/dev/null   # anything it left behind in its group
+  # forget the pgid once the group is gone, so a reused pid is never killed later
+  [ -n "${RUN_TO_PGID_FILE:-}" ] && [ -f "$RUN_TO_PGID_FILE" ] && sed -i '' "/^$p\$/d" "$RUN_TO_PGID_FILE"
+  RUN_TO_PID=""
+  RUN_TO_WATCH=""
   if [ -e "$flag" ]; then rm -f "$flag"; return 124; fi
   return "$rc"
 }

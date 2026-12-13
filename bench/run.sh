@@ -124,13 +124,6 @@ CLAUDE_PID=""
 WATCH_PID=""
 LISTEN_BEFORE="$(lsof -nP -iTCP -sTCP:LISTEN -t 2>/dev/null | sort -u)"
 
-kill_group() { # pgid: TERM then KILL the whole process group
-  kill -TERM -- "-$1" 2>/dev/null || return 0
-  sleep 1
-  kill -KILL -- "-$1" 2>/dev/null
-  return 0
-}
-
 kill_leftover_listeners() { # servers the contender left listening (cwd inside the run dir)
   local p cwd
   for p in $(lsof -nP -iTCP -sTCP:LISTEN -t 2>/dev/null | sort -u); do

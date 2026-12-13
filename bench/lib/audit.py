@@ -57,17 +57,17 @@ def main():
             continue
         with fh:
             for n, line in enumerate(fh, 1):
-                hits = [name for name, rx in PATTERNS if rx.search(line)]
                 masked = line
                 for r in roots:  # the contender's own dir (ids may contain spaces)
                     masked = masked.replace(r + "/" + own, "<own run dir>")
+                hits = [name for name, rx in PATTERNS if rx.search(masked)]
                 for m in run_re.finditer(masked):
                     rel = m.group(1).rstrip(".,;:)")
                     if not (rel == own or rel.startswith(own + "/") or rel.startswith(own + ".bench")):
                         hits.append("other run dir: " + rel[:120])
                 for h in hits:
-                    i = max(0, line.find(h.split(":")[0]) - 60)
-                    excerpt = line[i:i + 200].strip().replace("\n", " ")
+                    i = max(0, masked.find(h.split(":")[0]) - 60)
+                    excerpt = masked[i:i + 200].strip().replace("\n", " ")
                     print(f"{path}:{n}: {h}: {excerpt}")
     return 0
 
