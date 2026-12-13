@@ -294,6 +294,9 @@ printf '%s\n' "git -C /r/pt-runs/r1/product-team/c-fix-extend status" "git -C /x
 aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/own.jsonl")"
 assert_eq 0 "$(printf '%s' "$aout" | grep -c ':1:' | tr -d ' ')" "git -C on its own run dir is not flagged"
 assert_eq 1 "$(printf '%s' "$aout" | grep -c ':2: git at the repo' | tr -d ' ')" "git -C on the repo is still flagged"
+printf '%s\n' "git -C /r/pt-runs/r1/product-team/c-fix-extend/../../../../product-team log" > "$tmp/esc.jsonl"
+aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/esc.jsonl")"
+assert_eq 1 "$(printf '%s' "$aout" | grep -c 'git at the repo' | tr -d ' ')" "escaping its own run dir to the repo is flagged"
 
 echo "score.sh: TERM during the fresh review restores everything"
 # a fake Playwright in the fake judge's node_modules (not fingerprinted) so scoring reaches the reviewer

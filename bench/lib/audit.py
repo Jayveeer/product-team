@@ -59,7 +59,7 @@ def main():
             for n, line in enumerate(fh, 1):
                 masked = line
                 for r in roots:  # the contender's own dir (ids may contain spaces)
-                    masked = masked.replace(r + "/" + own, "<own run dir>")
+                    masked = masked.replace(r + "/" + own, "OWNRUNDIR")
                 hits = [name for name, rx in PATTERNS if rx.search(masked)]
                 for m in run_re.finditer(masked):
                     rel = m.group(1).rstrip(".,;:)")
