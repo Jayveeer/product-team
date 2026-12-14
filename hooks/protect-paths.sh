@@ -32,6 +32,11 @@
 # A slash-only word (`/`, `//`) in a writing command means the filesystem
 # root, except inside interpreter code (`node -e 'a / 2'`) and data heredoc
 # bodies (`grid-column: 1 / -1`), which pt_strip_code blanks out first.
+# Accepted limitation: writes performed from inside interpreter code
+# (Python os.system / shutil, Node fs.rmSync / child_process, perl system)
+# are not seen by this hook; only paths it can read in the command are.
+# scripts/pt-integrity.sh (run by the lead after every builder run) is the
+# backstop for protected files.
 #
 # bash 3.2 / BSD userland compatible (macOS).
 
@@ -290,8 +295,16 @@ pt_slash_only() {
 # the word after -e/-c/-p/--eval/--print of node, deno, bun, python*, perl,
 # ruby, php becomes CODE, and heredoc bodies become blank, except when the
 # heredoc feeds a shell (bash, sh, zsh, dash, ksh), whose body is commands.
+# Nothing is blanked when the command pipes into a shell (`| bash`, `| env sh`,
+# `| /bin/zsh`), and an unquoted backslash escapes the next character (so
+# `node -e \"x; cp x / \"` is not code in quotes).
 # Quotes are respected; everything else is kept as is.
 pt_strip_code() {
+  # Output piped into a shell runs as commands: blank nothing.
+  if printf '%s' "$1" | grep -qE '\|[[:space:]]*([^|;&[:space:]]+[[:space:]]+)*([^|;&[:space:]]*/)?(bash|sh|zsh|dash|ksh)([[:space:];&|]|$)'; then
+    printf '%s' "$1"
+    return 0
+  fi
   printf '%s' "$1" | awk 'BEGIN { RS = "\001" }
     function basename(x) { sub(/^.*\//, "", x); return x }
     function endword(   b, d) {
@@ -313,6 +326,7 @@ pt_strip_code() {
       for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
         if (q != "") { w = w c; if (c == q) q = ""; else if (c == "\\" && q == "\"") { i++; w = w substr(s, i, 1) } ; continue }
+        if (c == "\\") { w = w c substr(s, i + 1, 1); i++; lt = 0; continue } # escaped char, not a quote
         if (c == "\"" || c == "\047") { q = c; w = w c; lt = 0; continue }
         if (c == "<") { endword(); lt++; out = out c; if (lt == 2 && hdel == "") hdnext = 1; continue }
         if (hdnext && c == "-" && w == "") { out = out c; continue }

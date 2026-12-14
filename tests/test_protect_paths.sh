@@ -386,6 +386,17 @@ for c in "tar -xf a.tar -C /" "find / -name x -delete" "find / -name spec.md -ex
   expect_bash 2 "$c"
   env_probe 2 "reviewer allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=.product-team/design-review/**"
 done
+echo "round 3: escaped quotes and pipes into a shell are not blanked"
+for c in "node -e \\\"x; cp x / \\\"" "python3 -c \\'a; cp x / \\'" \
+  "cat <<EOF | bash${nl}cp x /${nl}EOF" "cat <<'EOF' | /bin/sh${nl}rm -rf /${nl}EOF" \
+  "cat <<EOF | env FOO=1 zsh${nl}cp x /${nl}EOF" \
+  "node -e \"process.stdout.write('cp x /')\" | sh" "python3 -c 'print(\"rm -rf /\")' | bash" \
+  "perl -e 'print qq(cp x /)' | /usr/bin/env dash" "node -e 'console.log(1 / 2, \"cp x /\")' | ksh -s"; do
+  expect_bash 2 "$c"
+  env_probe 2 "reviewer allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=.product-team/design-review/**"
+done
+expect_bash 0 "node -e \"console.log(6 / 3)\" | head -1"
+expect_bash 0 "cat <<'EOF' | grep x > /tmp/pt-g.txt${nl}a / b${nl}EOF"
 for c in "node <<'EOF'${nl}console.log(6 / 3)${nl}EOF" "python3 - <<'EOF'${nl}print(3 / 4)${nl}EOF" \
   "cat <<-EOF > /tmp/pt-n.txt${nl}${tab}a / b${nl}${tab}EOF"; do
   expect_bash 0 "$c"
