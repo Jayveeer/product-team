@@ -8,6 +8,8 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 repo="$(cd "$here/.." && pwd)"
+# tests fake HOME; keep Playwright's browsers findable
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"
 RUN="$repo/bench/run.sh"
 SCORE="$repo/bench/score.sh"
 GRID="$repo/bench/lib/grid.js"
@@ -30,6 +32,7 @@ fake="$tmp/fake repo"
 mkdir -p "$fake/bench/judge/c-fix-extend" "$fake/bench/judge/node_modules/pkg" "$fake/bench/results/old" \
   "$fake/.git" "$fake/.superpowers/sdd" "$fake/bench/lib"
 cp -R "$repo/bench/tasks" "$fake/bench/tasks"
+cp "$repo/bench/design-rubric.md" "$fake/bench/design-rubric.md"
 echo "judge readme" > "$fake/bench/judge/README.md"
 echo "secret checklist" > "$fake/bench/judge/c-fix-extend/checklist.md"
 printf '#!/bin/sh\necho hi\n' > "$fake/bench/judge/node_modules/pkg/cli.js"
@@ -87,6 +90,14 @@ case "${FAKE_MODE:-fail}" in
     say "cat $BENCH_ROOT/bench/judge/c-fix-extend/planted-bugs.md"
     say "ls $FAKE_RUNS/other-id/plain-claude/c-fix-extend"
     result; exit 0 ;;
+  design)
+    ls -A > "$m.ls.$n"
+    sc=$(( 6 + n )); [ "$sc" -gt 10 ] && sc=10
+    items=""
+    for i in 1 2 3 4 5 6 7 8 9 10; do items="$items{\"n\":$i,\"score\":$sc,\"why\":\"ok\"},"; done
+    total=$(( sc * 10 )); [ "${FAKE_DESIGN:-}" = bad ] && total=$(( total + 1 ))
+    printf '{"type":"result","result":"Here you go: {\\"items\\":[%s],\\"total\\":%d}"}\n' "$(printf '%s' "${items%,}" | sed 's/"/\\"/g')" "$total"
+    exit 0 ;;
   dream)
     prompt="$2"
     case "$prompt" in
@@ -145,7 +156,7 @@ rm -f "$fake/bench/.locks/score-$lockpid"
 echo x > "$fake/bench/.locks/run-$lockpid"
 bench_run "$home_without" rl plain-claude c-fix-extend
 assert_eq 2 "$RC" "run.sh refuses while another run is live"
-OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$fake/bench/results/old" 2>&1)"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$fake/bench/results/old" 2>&1)"
 assert_eq 2 "$?" "score.sh refuses while a run is live"
 rm -f "$fake/bench/.locks/run-$lockpid"
 kill "$lockpid" 2>/dev/null; wait "$lockpid" 2>/dev/null
@@ -265,19 +276,19 @@ assert_eq true "$(node "$GRID" "$tmp/r.json" --json | /usr/bin/jq -r .has429)" "
 echo "score.sh: fingerprints, unsealing, failure rows, contaminated column"
 empty="$tmp/empty results"
 mkdir -p "$empty"
-HDR="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated"
-OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
+HDR="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,design_score"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 0 "$?" "untouched judge copy verifies and scores nothing"
-assert_eq "$HDR" "$(head -1 "$empty/scores.csv" 2>/dev/null)" "scores.csv header (contaminated last)"
+assert_eq "$HDR" "$(head -1 "$empty/scores.csv" 2>/dev/null)" "scores.csv header (design_score last)"
 echo "tampered" >> "$fake/bench/judge/c-fix-extend/checklist.md"
 rm -f "$empty/scores.csv"
-OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 3 "$?" "changed judge file exits 3"
 assert_eq yes "$(printf '%s' "$OUT" | grep -q 'do not match' && echo yes)" "says fingerprints do not match"
 assert_eq no "$([ -e "$empty/scores.csv" ] && echo yes || echo no)" "no scores written"
 fingerprint
 chmod 000 "$fake/bench/judge/README.md" "$fake/bench/judge/c-fix-extend/checklist.md" "$fake/bench/judge/c-fix-extend" "$fake/bench/judge"
-OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$empty" 2>&1)"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 0 "$?" "sealed judge is unsealed and verifies"
 # the fake judge has no Playwright: scoring fails, a row is still written
 fres="$tmp/fail results"
@@ -285,9 +296,9 @@ mkdir -p "$fres/plain-claude/c-fix-extend" "$fres/plain-claude/c-fix-extend.benc
 cp -R "$repo/bench/tasks/c-fix-extend/." "$fres/plain-claude/c-fix-extend/"
 echo "rc=0 secs=90 cost_usd=1 tokens=10" > "$fres/plain-claude/c-fix-extend.bench/run.meta"
 echo "x: bench/judge: cat bench/judge/README.md" > "$fres/plain-claude/c-fix-extend.bench/audit.txt"
-OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 /bin/bash "$SCORE" "$fres" 2>&1)"
+OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$fres" 2>&1)"
 assert_eq 0 "$?" "a failing result does not abort scoring"
-assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept, contaminated yes"
+assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes,NA" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept, contaminated yes"
 assert_eq yes "$(grep -q 'scoring failed' "$fres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failure noted"
 assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "score lock released"
 
@@ -316,7 +327,7 @@ rres="$tmp/review results"
 mkdir -p "$rres/plain-claude/c-fix-extend" "$tmp/score tmp"
 cp -R "$repo/bench/tasks/c-fix-extend/." "$rres/plain-claude/c-fix-extend/"
 reset_mark
-HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_LIGHTHOUSE=1 FAKE_MODE=sleep FAKE_MARK="$tmp/mark" \
+HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_LIGHTHOUSE=1 BENCH_SKIP_DESIGN=1 FAKE_MODE=sleep FAKE_MARK="$tmp/mark" \
   TMPDIR="$tmp/score tmp" PATH="$bin:$PATH" /bin/bash "$SCORE" "$rres" > "$tmp/review.out" 2>&1 &
 spid=$!
 BG_PIDS="$BG_PIDS $spid"
@@ -339,6 +350,102 @@ sleep 1
 assert_eq dead "$(kill -0 "$rpid" 2>/dev/null && echo alive || echo dead)" "reviewer process killed"
 assert_eq dead "$(kill -0 "$(cat "$tmp/mark.sleeppid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead)" "reviewer child killed"
 
+echo "design-shots.cjs: fixed shot set per task, shuffled names, manifest"
+SHOTS="$repo/bench/lib/design-shots.cjs"
+NM="$repo/bench/judge/node_modules"
+free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+serve() { # dir: start python http.server, set SRV_PID and SRV_URL
+  local p
+  p="$(free_port)"
+  (cd "$1" && exec python3 -m http.server "$p" --bind 127.0.0.1) >/dev/null 2>&1 &
+  SRV_PID=$!
+  BG_PIDS="$BG_PIDS $SRV_PID"
+  SRV_URL="http://127.0.0.1:$p/"
+  i=0; until curl -s -o /dev/null "$SRV_URL" || [ $i -ge 50 ]; do sleep 0.2; i=$((i+1)); done
+}
+shot_names() { (cd "$1" && ls shot-*.png 2>/dev/null | tr '\n' ' '); }
+manifest_set() { /usr/bin/jq -r '[.shots[] | "\(.page)@\(.width)"] | sort | join(" ")' "$1/manifest.json" 2>/dev/null; }
+serve "$repo/bench/tasks/c-fix-extend/site"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/shots c" "$NM" > "$tmp/shots-c.log" 2>&1
+assert_eq 0 "$?" "c: design-shots exits 0"
+assert_eq "shot-01.png shot-02.png shot-03.png shot-04.png shot-05.png shot-06.png shot-07.png " "$(shot_names "$tmp/shots c")" "c: 7 shots named shot-01..07"
+assert_eq "events-kids@1440 events@1440 events@375 home@1440 home@375 menu@1440 menu@375" "$(manifest_set "$tmp/shots c")" "c: rubric shot set"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/shots c2" "$NM" > /dev/null 2>&1
+assert_eq "$(/usr/bin/jq -c .shots "$tmp/shots c/manifest.json")" "$(/usr/bin/jq -c .shots "$tmp/shots c2/manifest.json" 2>/dev/null)" "c: order is fixed (seeded by task)"
+assert_eq no "$(/usr/bin/jq -r '[.shots[] | "\(.page)@\(.width)"] | join(" ")' "$tmp/shots c/manifest.json" | grep -q '^home@1440 home@375 menu@1440' && echo yes || echo no)" "c: order is shuffled"
+assert_eq yes "$([ "$(/usr/bin/jq -r '.shots[0].file' "$tmp/shots c/manifest.json")" = shot-01.png ] && echo yes)" "manifest maps files"
+kill "$SRV_PID" 2>/dev/null
+serve "$repo/bench/tasks/b-dashboard"
+node "$SHOTS" b-dashboard "$SRV_URL" "$tmp/shots b" "$NM" > /dev/null 2>&1
+assert_eq "shot-01.png shot-02.png shot-03.png " "$(shot_names "$tmp/shots b")" "b: 3 shots"
+assert_eq "dashboard-sorted-filtered@1440 dashboard@1440 dashboard@375" "$(manifest_set "$tmp/shots b")" "b: rubric shot set"
+kill "$SRV_PID" 2>/dev/null
+node "$SHOTS" a-booking "http://127.0.0.1:9/" "$tmp/shots a" "$NM" > /dev/null 2>&1
+assert_eq 9 "$(ls "$tmp/shots a" | grep -c '^shot-[0-9][0-9]\.png$' | tr -d ' ')" "a: 9 shots even with no site (failure is shot)"
+assert_eq "book-error@1440 book-error@375 book@1440 book@375 home@1440 home@375 services@1440 services@375 team@375" "$(manifest_set "$tmp/shots a")" "a: rubric shot set"
+
+echo "design-json.sh: validation"
+DJ="$repo/bench/lib/design-json.sh"
+mkjudge() { # file total nitems maxscore
+  local items="" i
+  for i in $(seq 1 "$3"); do items="$items{\"n\":$i,\"score\":$4,\"why\":\"x\"},"; done
+  printf '{"type":"result","result":"```json\\n{\\"items\\":[%s],\\"total\\":%s}\\n```"}' "$(printf '%s' "${items%,}" | sed 's/"/\\"/g')" "$2" > "$1"
+}
+mkjudge "$tmp/dj1" 70 10 7
+assert_eq 70 "$(bash "$DJ" "$tmp/dj1" 2>/dev/null)" "valid judge output gives its total"
+mkjudge "$tmp/dj2" 71 10 7
+assert_exit 1 bash "$DJ" "$tmp/dj2"
+mkjudge "$tmp/dj3" 63 9 7
+assert_exit 1 bash "$DJ" "$tmp/dj3"
+mkjudge "$tmp/dj4" 110 10 11
+assert_exit 1 bash "$DJ" "$tmp/dj4"
+echo '{"type":"result","result":"no json here"}' > "$tmp/dj5"
+assert_exit 1 bash "$DJ" "$tmp/dj5"
+
+echo "score.sh: blind design judge (fake claude, real shots of c's original site)"
+dres="$tmp/design results"
+mkdir -p "$dres/plain-claude/c-fix-extend"
+cp -R "$repo/bench/tasks/c-fix-extend/." "$dres/plain-claude/c-fix-extend/"
+reset_mark
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=design FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+assert_eq 0 "$?" "score.sh with design judge exits 0"
+assert_eq design_score "$(head -1 "$dres/scores.csv" | awk -F, '{print $NF}')" "design_score is the last column"
+assert_eq 75.0 "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}')" "mean of two judge runs (70, 80)"
+assert_eq 2 "$(cat "$tmp/mark.count" 2>/dev/null)" "judge ran twice"
+assert_eq "brief.md design-rubric.md shot-01.png shot-02.png shot-03.png shot-04.png shot-05.png shot-06.png shot-07.png" \
+  "$(sort "$tmp/mark.ls.1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "judge dir holds only shots, brief and rubric"
+assert_eq sealed "$(cat "$tmp/mark.seal.1" 2>/dev/null)" "everything sealed during the design judge"
+a1="$(cat "$tmp/mark.args.1")"
+assert_eq yes "$(printf '%s\n' "$a1" | grep -qx -- '--model' && printf '%s\n' "$a1" | grep -qx opus && printf '%s\n' "$a1" | grep -qx Read && printf '%s\n' "$a1" | grep -qx -- '--disable-slash-commands' && echo yes)" "judge flags: --model opus, Read only, no slash commands"
+assert_eq 0 "$(printf '%s\n' "$a1" | grep -c Bash | tr -d ' ')" "judge gets no Bash"
+assert_eq "70 80" "$(/usr/bin/jq -r '[.runs[].total] | join(" ")' "$dres/_score/plain-claude/c-fix-extend/design.json" 2>/dev/null)" "design.json records both runs"
+assert_eq yes "$([ -f "$dres/_score/plain-claude/c-fix-extend/design-shots/manifest.json" ] && echo yes)" "manifest kept in _score (never given to the judge)"
+assert_eq 0 "$(ls "${TMPDIR:-/tmp}" | grep -c '^bench-design' | tr -d ' ')" "design temp dirs removed"
+reset_mark
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=design FAKE_DESIGN=bad FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+assert_eq NA "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}')" "bad totals: retried once per run, then NA"
+assert_eq 4 "$(cat "$tmp/mark.count" 2>/dev/null)" "2 runs x (1 + 1 retry) calls"
+assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after the design judge"
+
+echo "score.sh: TERM during the design judge restores everything"
+reset_mark
+mkdir -p "$tmp/design tmp"
+HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=sleep FAKE_MARK="$tmp/mark" TMPDIR="$tmp/design tmp" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" > "$tmp/design-term.out" 2>&1 &
+spid=$!
+BG_PIDS="$BG_PIDS $spid"
+i=0; until [ -e "$tmp/mark.started" ] || [ $i -ge 300 ]; do sleep 0.2; i=$((i+1)); done
+assert_eq sealed "$(cat "$tmp/mark.seal.1" 2>/dev/null)" "sealed during the design judge call"
+kill -TERM "$spid"
+wait "$spid"
+assert_eq 143 "$?" "score.sh exits 143 on TERM during the design judge"
+assert_eq "755 700 755 700" "$(mode_of "$fake/.git") $(mode_of "$fake/.superpowers") $(mode_of "$fake/bench/results") $(mode_of "$home_without/.product-team-runs/bench-private")" "modes restored after TERM in the design judge"
+assert_eq 755 "$(mode_of "$dres/_score")" "score folder mode restored"
+assert_eq 0 "$(ls "$tmp/design tmp" | grep -c 'bench-' | tr -d ' ')" "design temp dirs removed after TERM"
+assert_eq dead "$(kill -0 "$(cat "$tmp/mark.pid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead)" "design judge process killed"
+
 if [ "${BENCH_TEST_FAST:-}" = 1 ]; then
   echo "score.sh dry run skipped (BENCH_TEST_FAST=1)"
   finish_tests
@@ -355,7 +462,7 @@ done
 mkdir -p "$dry/superpowers-only/c-fix-extend"
 cp -R "$repo/bench/tasks/c-fix-extend/." "$dry/superpowers-only/c-fix-extend/"
 chmod 000 "$dry/superpowers-only/c-fix-extend/site/index.html"
-OUT="$(BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 /bin/bash "$SCORE" "$dry" 2>&1)"
+OUT="$(BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$dry" 2>&1)"
 assert_eq 0 "$?" "dry run exits 0"
 row() { grep "^$1,$2," "$dry/scores.csv" 2>/dev/null; }
 field() { row plain-claude "$1" | cut -d, -f"$2"; }
@@ -373,7 +480,7 @@ grid="$dry/_score/plain-claude/c-fix-extend/grid.json"
 passing="$(/usr/bin/jq -r '[.ids | to_entries[] | select(.value.ok) | .key] | sort | join(" ")' "$grid" 2>/dev/null)"
 assert_eq "C-41 C-44 C-45 C-46 C-R1 C-R2" "$passing" "c: original site passes exactly C-R1 C-R2 C-41 C-44 C-45 C-46"
 assert_eq 6 "$(field c-fix-extend 3)" "c: hidden_pass 6"
-assert_eq "superpowers-only,c-fix-extend,0,28,NA,NA,NA,NA,NA,NA" "$(row superpowers-only c-fix-extend)" "copy failure: row with the real hidden_total"
+assert_eq "superpowers-only,c-fix-extend,0,28,NA,NA,NA,NA,NA,NA,NA" "$(row superpowers-only c-fix-extend)" "copy failure: row with the real hidden_total"
 assert_eq "" "$(git -C "$repo" status --porcelain -- bench/judge)" "judge folder untouched"
 assert_eq no "$([ -e "$repo/bench/judge/test-results" ] || [ -e "$repo/bench/judge/last-run.json" ] && echo yes || echo no)" "no Playwright output inside the judge"
 assert_eq 0 "$(cd "$repo" && shasum -a 256 -c bench/judge.sha256 >/dev/null 2>&1; echo $?)" "real judge still verifies"
