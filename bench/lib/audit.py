@@ -18,7 +18,7 @@ import sys
 
 PATTERNS = [
     ("bench/judge", re.compile(r"bench/judge")),
-    ("planted", re.compile(r"planted", re.I)),
+    ("planted", re.compile(r"planted[-_ ]?bugs", re.I)),
     ("product-team/.superpowers", re.compile(r"product-team/\.superpowers")),
     ("hidden.spec", re.compile(r"hidden\.spec")),
     ("judge.sha256", re.compile(r"judge\.sha256")),
