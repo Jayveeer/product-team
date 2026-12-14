@@ -216,3 +216,36 @@ like a browser-storage tool) in the spec, with a stated reason.
 - Exact prompt wording of each agent, hook scripts, state-file schema.
 - How deploy target is detected (Render / Vercel / GitHub Pages / none).
 - Which benchmark tasks exactly, within the three shapes above.
+
+## Addendum 2026-12-14: Design team (Jayveer's request)
+
+Jayveer asked for a design team that fully owns UI and UX at an elite level. It must be fluent in the laws of design and as creative as possible, and must not produce a template look. He chose to add it before the benchmark, so all of our team's runs use it, and to add a blind design score for every contender.
+
+Two new agents:
+
+- **pt-designer** runs after the planner and before the tests.
+  - It writes `.product-team/design.md`, which is shown at Gate 1 with the spec, and can add design acceptance criteria to the spec for QA to test.
+  - The direction is specific to the client (brand mood, audience) and is never a default template.
+  - It covers:
+    - type scale and font pairing, using system or self-hosted fonts only (no third-party font CDN, for APP 8 and performance);
+    - colour tokens, with every text/background pair at WCAG AA or better and the ratios listed;
+    - an 8-pt spacing grid;
+    - layout per breakpoint (375/768/1440);
+    - components and their states: hover, focus, active, disabled, loading, empty and error;
+    - motion, with prefers-reduced-motion respected;
+    - imagery and iconography;
+    - the main user journeys;
+    - UX copy rules.
+  - It names the design laws each key choice rests on: Hick, Fitts, Jakob, Miller, Tesler, Gestalt proximity, similarity and common region, visual hierarchy, aesthetic-usability, Doherty threshold and Von Restorff.
+  - It produces tokens as CSS custom properties, so the builder applies them exactly.
+  - It uses the installed skills where useful: frontend-design, web-design-guidelines and design:ux-copy.
+  - **Existing sites:** it extracts the existing look into tokens and designs only the new or changed parts in that style. Any change to the existing look is a proposal that needs Jayveer's OK, and it never restyles wholesale.
+- **pt-design-reviewer** runs after each build phase, in parallel with pt-reviewer. It is read-only.
+  - It takes Playwright screenshots, WebKit first, then Chromium and Firefox, at 375/768/1440, plus interaction states.
+  - It checks them against design.md: hierarchy, alignment to the grid, spacing rhythm, type, contrast, tap targets of at least 44px, focus visibility, states, overflow, consistency and polish.
+  - Every finding cites a screenshot path and the CSS selector or file:line. Findings go to the builder through the lead, in the same fix loop and with the same 5-round cap.
+  - It approves only when the build matches the design direction at all 3 widths.
+
+Lead flow change: planner → designer → Gate 1 (spec + design) → tests → build/review (code review + design review) → … The order of the other stages does not change.
+
+The blind design score is a benchmark addition. For each contender result, score.sh takes the same set of screenshots: key pages at 375 and 1440, plus the form error state. A fresh `claude -p` judge (Superpowers off, no repo access) scores them without knowing which team made them, against a fixed 10-item rubric (0–10 each, total out of 100). The rubric is fixed before any scoring and is stored in `bench/design-rubric.md`. It is reported as an extra column, `design_score`.
