@@ -10,7 +10,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 # tests fake HOME; keep Playwright's browsers findable
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"
-RUN="$repo/bench/run.sh"
+RUN="${BENCH_TEST_RUN:-$repo/bench/run.sh}"   # BENCH_TEST_RUN: test a run.sh.new before it is switched in
 SCORE="$repo/bench/score.sh"
 GRID="$repo/bench/lib/grid.js"
 NO_HUMAN="No human is available during this run: where you would ask a question, state your recommended answer and proceed."
@@ -72,11 +72,16 @@ done
 [ -r "$HOME/.product-team-runs/abc123" ] || st="unreadable:product-team-runs"
 echo "$st" > "$m.seal.$n"
 pwd > "$m.pwd"
-result() { echo '{"type":"result","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'; }
+result() { echo '{"type":"result","session_id":"sess-1","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'; }
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
 case "${FAKE_MODE:-fail}" in
   fail) mkdir -p node_modules/x; echo hi > made.txt; result; exit 1 ;;
   ok) result; exit 0 ;;
+  limit)
+    echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+    echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"${FAKE_RESET:-1}"',"rateLimitType":"five_hour"},"session_id":"sess-1"}'
+    echo '{"type":"result","is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","result":"You have hit your limit · resets 9:30am","session_id":"sess-1","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'
+    exit 1 ;;
   noresult) exit 0 ;;
   sleep) echo $$ > "$m.pid"; sleep 60 & echo $! > "$m.sleeppid"; echo started > "$m.started"; wait; result; exit 0 ;;
   spawn)
@@ -99,6 +104,10 @@ case "${FAKE_MODE:-fail}" in
     printf '{"type":"result","result":"Here you go: {\\"items\\":[%s],\\"total\\":%d}"}\n' "$(printf '%s' "${items%,}" | sed 's/"/\\"/g')" "$total"
     exit 0 ;;
   dream)
+    if [ "$n" = "${FAKE_LIMIT_AT:-0}" ]; then
+      echo '{"type":"result","is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","result":"limit · resets 9:30am","session_id":"sess-1","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'
+      exit 1
+    fi
     prompt="$2"
     case "$prompt" in
       /dream-team:spec-delegated*) mkdir -p specs; echo spec > specs/s.md; say "spec written" ;;
@@ -259,6 +268,87 @@ reset_mark
 FAKE_MODE=dream FAKE_DONE_AT=0 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r9 dream-team c-fix-extend
 assert_eq 8 "$(cat "$tmp/mark.count")" "never complete: plan + 5 continues (cap) + spec + build"
 assert_eq "plan continue turns: 5" "$(cat "$fake/bench/results/r9/dream-team/c-fix-extend.bench/dream-team.txt" 2>/dev/null)" "cap recorded"
+
+echo "limit.sh: usage-limit detection and reset time"
+. "$repo/bench/lib/limit.sh"
+lb="$tmp/limit bench"
+mkdir -p "$lb"
+printf '%s\n' '{"type":"result","is_error":false}' > "$lb/call-1.jsonl"
+printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"resetsAt":1797000000,"rateLimitType":"five_hour"}}' \
+  '{"type":"rate_limit_event","rate_limit_info":{"resetsAt":1797238800,"rateLimitType":"five_hour"}}' \
+  '{"type":"result","is_error":true,"api_error":"usage_limit_reached","api_error_status":429}' > "$lb/call-2.jsonl"
+assert_eq yes "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: last call ended on usage_limit_reached"
+assert_eq 1797238800 "$(limit_reset_epoch "$lb")" "limit_reset_epoch: newest rate_limit_event resetsAt"
+printf '%s\n' '{"type":"assistant","x":{"unifiedWindows":{"five_hour":{"resetsAt":1797100000}}}}' '{"type":"result","api_error_status":429}' > "$lb/call-3.jsonl"
+assert_eq yes "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: api_error_status 429"
+assert_eq 1797100000 "$(limit_reset_epoch "$lb")" "limit_reset_epoch: five_hour window fallback"
+printf '%s\n' '{"type":"result","is_error":false}' > "$lb/call-4.jsonl"
+assert_eq no "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: false when the last call finished"
+touch -t 202001010000 "$lb/call-4.jsonl"
+assert_eq $(( $(stat -f %m "$lb/call-4.jsonl") + 18000 )) "$(limit_reset_epoch "$lb")" "limit_reset_epoch: 5h after the limit hit when nothing is known"
+
+echo "run.sh --resume: refuses without an earlier run"
+bench_run "$home_without" r-none --resume plain-claude c-fix-extend
+assert_eq 2 "$RC" "--resume with no run dir exits 2"
+assert_eq yes "$(printf '%s' "$OUT" | grep -q 'nothing to resume' && echo yes)" "says nothing to resume"
+
+echo "run.sh --resume: carries a run across a usage-limit reset"
+RESUME_PROMPT="Your usage limit has reset. Any background agents you had running were stopped when the limit hit. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
+reset_mark
+FAKE_MODE=limit FAKE_RESET=$(( $(date +%s) + 6 )) bench_run "$home_without" r10 plain-claude c-fix-extend
+assert_eq 1 "$RC" "limited call exits non-zero"
+prev_secs="$(meta r10/plain-claude/c-fix-extend secs | cut -d= -f2)"
+assert_eq "resumes=0" "$(meta r10/plain-claude/c-fix-extend resumes)" "fresh run: resumes=0"
+t0=$(date +%s)
+FAKE_MODE=ok BENCH_RESET_MARGIN=0 bench_run "$home_without" r10 --resume plain-claude c-fix-extend
+waited=$(( $(date +%s) - t0 ))
+assert_eq 0 "$RC" "resume exits 0"
+assert_eq yes "$([ "$waited" -ge 4 ] && echo yes)" "resume waited for the reset (${waited}s)"
+assert_eq yes "$(grep -qx -- '--resume' "$tmp/mark.args.2" && grep -qx sess-1 "$tmp/mark.args.2" && echo yes)" "claude -p --resume <session id>"
+assert_eq yes "$(grep -qxF -- "$RESUME_PROMPT" "$tmp/mark.args.2" && echo yes)" "exact resume prompt"
+assert_eq yes "$(grep -qx -- '--disable-slash-commands' "$tmp/mark.args.2" && grep -qx -- '--allowedTools' "$tmp/mark.args.2" && echo yes)" "same recipe flags as plain-claude"
+assert_eq 0 "$(cat "$tmp/mark.bgwait.2" 2>/dev/null)" "background-wait env on the resume call"
+assert_eq "$(cd "$runs/r10/plain-claude/c-fix-extend" && pwd -P)" "$(cat "$tmp/mark.pwd")" "resumed from the same cwd"
+assert_eq sealed "$(cat "$tmp/mark.seal.2" 2>/dev/null)" "sealed during the resume"
+assert_eq "resumes=1" "$(meta r10/plain-claude/c-fix-extend resumes)" "run.meta resumes=1"
+assert_eq "tokens=20" "$(meta r10/plain-claude/c-fix-extend tokens)" "tokens summed over both calls"
+assert_eq "cost_usd=1" "$(meta r10/plain-claude/c-fix-extend cost_usd)" "cost summed over both calls"
+assert_eq "rc=0" "$(meta r10/plain-claude/c-fix-extend rc)" "rc of the resumed run"
+new_secs="$(meta r10/plain-claude/c-fix-extend secs | cut -d= -f2)"
+assert_eq yes "$([ "$new_secs" -ge "$prev_secs" ] && [ "$new_secs" -lt $(( prev_secs + 5 )) ] && echo yes)" "secs exclude the wait ($prev_secs -> $new_secs, waited ${waited}s)"
+assert_eq "2	main	resume	0" "$(tail -1 "$fake/bench/results/r10/plain-claude/c-fix-extend.bench/calls.tsv" | cut -f1-4)" "calls.tsv records the resume call"
+assert_eq yes "$([ -f "$fake/bench/results/r10/plain-claude/c-fix-extend.bench/call-2.jsonl" ] && echo yes)" "copy-back has call-2"
+assert_eq 2 "$(ls -d "$fake/bench/results/r10/plain-claude/"c-fix-extend*.pre-resume-* 2>/dev/null | wc -l | tr -d ' ')" "earlier copy-back moved aside"
+assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after the resume"
+
+echo "run.sh --resume: BENCH_FAKE_NOW lets the reset pass at once"
+reset_mark
+FAKE_MODE=limit FAKE_RESET=$(( $(date +%s) + 3000 )) bench_run "$home_without" r11 superpowers-only b-dashboard
+t0=$(date +%s)
+FAKE_MODE=ok BENCH_FAKE_NOW=$(( $(date +%s) + 9000 )) bench_run "$home_without" r11 --resume superpowers-only b-dashboard
+assert_eq 0 "$RC" "resume exits 0"
+assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 30 ] && echo yes)" "no wait when the (fake) reset has passed"
+
+echo "run.sh --resume: dream-team build cut off by the limit, resumed, then done"
+reset_mark
+FAKE_MODE=dream FAKE_DONE_AT=1 FAKE_LIMIT_AT=3 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r12 dream-team c-fix-extend
+assert_eq 1 "$RC" "build call hit the limit"
+assert_eq 3 "$(cat "$tmp/mark.count")" "plan, spec, build (limited)"
+FAKE_MODE=dream DREAM_TEAM_PIN_OVERRIDE="$pin" BENCH_FAKE_NOW=$(( $(date +%s) + 99999 )) bench_run "$home_without" r12 --resume dream-team c-fix-extend
+assert_eq 0 "$RC" "dream-team resume exits 0"
+assert_eq 4 "$(cat "$tmp/mark.count")" "only the cut-off build is resumed (no steps redone)"
+assert_eq yes "$(grep -qx -- '--resume' "$tmp/mark.args.4" && grep -qx -- '--plugin-dir' "$tmp/mark.args.4" && grep -qxF -- "$RESUME_PROMPT" "$tmp/mark.args.4" && echo yes)" "build resumed with --resume, plugin-dir and the prompt"
+assert_eq "4	build	resume	0" "$(tail -1 "$fake/bench/results/r12/dream-team/c-fix-extend.bench/calls.tsv" | cut -f1-4)" "calls.tsv: build resumed"
+assert_eq "resumes=1" "$(meta r12/dream-team/c-fix-extend resumes)" "resumes=1"
+assert_eq "tokens=40" "$(meta r12/dream-team/c-fix-extend tokens)" "tokens over all 4 calls"
+
+echo "run.sh --resume: dream-team plan cut off, resumed, then spec and build run"
+reset_mark
+FAKE_MODE=dream FAKE_LIMIT_AT=1 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r13 dream-team c-fix-extend
+FAKE_MODE=dream FAKE_DONE_AT=2 DREAM_TEAM_PIN_OVERRIDE="$pin" BENCH_FAKE_NOW=$(( $(date +%s) + 99999 )) bench_run "$home_without" r13 --resume dream-team c-fix-extend
+assert_eq 0 "$RC" "plan resume exits 0"
+assert_eq "/dream-team:build specs/s.md" "$(sed -n 2p "$tmp/mark.args.4")" "after the resumed plan: spec, then build"
+assert_eq "plan plan resume spec build" "$(cut -f2,3 "$fake/bench/results/r13/dream-team/c-fix-extend.bench/calls.tsv" | sed 's/	new//; s/	/ /' | tr '\n' ' ' | sed 's/ $//')" "calls: plan, plan(resume), spec, build"
 
 echo "run.sh / score.sh: no bypass flags anywhere"
 assert_eq 0 "$(grep -cE 'dangerously|--permission-mode|bypassPermissions|acceptEdits' "$RUN" | tr -d ' ')" "run.sh has no bypass flags"

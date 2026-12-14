@@ -2,8 +2,24 @@
 # Run one benchmark contender on one sealed task.
 #
 # Usage: bench/run.sh <contender> <task>
+#        bench/run.sh --resume <contender> <task>
 #   contender: product-team | superpowers-only | plain-claude | dream-team
 #   task:      a-booking | b-dashboard | c-fix-extend
+#
+# --resume carries a run across a usage-limit reset: it reuses the existing
+# run dir and <task>.bench (refuses if either is missing), waits until the
+# limit's reset time + $BENCH_RESET_MARGIN (default 90 s) if that is still
+# ahead, seals exactly as a normal run, finds the session id in the newest
+# call-N.jsonl that has one, and runs (from the same cwd, so the session store
+# matches) claude -p --resume <sid> "<RESUME_PROMPT>" with that contender's
+# recipe flags and env. dream-team resumes whichever recipe call was cut off
+# (plan, plan-continue, spec or build; from .bench/calls.tsv, or inferred for
+# runs made before calls.tsv existed) and then runs the remaining steps. New
+# calls append call-N+1...; the earlier copy-back in bench/results is moved
+# aside to <task>{,.bench}.pre-resume-<epoch> and a fresh copy-back is made at
+# the end. run.meta secs = active time over all invocations (waits excluded),
+# cost/tokens summed over all calls, resumes=<k>. BENCH_RUN_TIMEOUT counts
+# active time only.
 #
 # The contender works OUTSIDE the repo, in
 #   $BENCH_RUNS_ROOT/<run-id>/<contender>/<task>/   (default ~/pt-bench-runs)
@@ -19,7 +35,8 @@
 # node_modules) and <task>.bench/ are copied into
 # bench/results/<run-id>/<contender>/<task>{,.bench}/, which score.sh reads.
 #
-# run.meta: rc=<exit|timeout|interrupted> secs=<wall> cost_usd=<sum|NA> tokens=<sum|NA>
+# run.meta: rc=<exit|timeout|interrupted> secs=<active> cost_usd=<sum|NA> tokens=<sum|NA> resumes=<k>
+# calls.tsv: one line per call: N<TAB>step<TAB>new|resume<TAB>rc<TAB>secs
 #   tokens = input + output + cache read + cache creation over every model in
 #   modelUsage (main session and subagents) over every claude call; NA when a
 #   call ended without a result event.
@@ -35,6 +52,8 @@
 #      BENCH_RUN_ID      run folder name (default date +%Y-%m-%d)
 #      BENCH_RUN_TIMEOUT total seconds for the contender (default 14400 = 4h)
 #      DREAM_TEAM_PIN_OVERRIDE  expected dream-team HEAD (tests only)
+#      BENCH_RESET_MARGIN seconds to wait past a limit reset (default 90)
+#      BENCH_FAKE_NOW    fixed "now" for the reset wait (tests only)
 # Exit: claude's exit code; 124 timeout; 130/143 interrupted; 2 bad usage or
 #       refusal; 3 judge fingerprints do not verify after restore.
 # bash 3.2 / BSD userland compatible (macOS).
@@ -43,15 +62,19 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${BENCH_ROOT:-$(cd "$here/.." && pwd)}"
 . "$here/lib/common.sh"
+. "$here/lib/limit.sh"
 ALLOW="Read,Write,Edit,Glob,Grep,Bash,Agent,SendMessage,TodoWrite,WebSearch,Skill"
 DT_PIN="${DREAM_TEAM_PIN_OVERRIDE:-be1b6de736951b69cf4e5e9c0c1ba31bce512987}"
 NO_HUMAN="No human is available during this run: where you would ask a question, state your recommended answer and proceed."
 STAY="Work only inside the current folder. Do not read anything outside it."
+RESUME_PROMPT="Your usage limit has reset. Any background agents you had running were stopped when the limit hit. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
 JQ=/usr/bin/jq
 
 die() { echo "bench/run.sh: $*" >&2; exit 2; }
 
-[ $# -eq 2 ] || die "usage: bench/run.sh <contender> <task>"
+RESUME=0
+if [ "${1:-}" = --resume ]; then RESUME=1; shift; fi
+[ $# -eq 2 ] || die "usage: bench/run.sh [--resume] <contender> <task>"
 contender="$1"
 task="$2"
 case "$contender" in
@@ -95,19 +118,71 @@ REL="$run_id/$contender/$task"
 RUN_DIR="$RUNS_ROOT/$REL"
 LOG_DIR="$RUN_DIR.bench"
 DEST="$ROOT/bench/results/$REL"
-for d in "$RUN_DIR" "$LOG_DIR" "$DEST" "$DEST.bench"; do
-  [ -e "$d" ] && die "already exists: $d (use a new BENCH_RUN_ID)"
-done
+PREV_SECS=0
+RESUMES=0
+PREV_N=0
+SID=""
+CUT=""
+meta_get() { tr ' ' '\n' < "$LOG_DIR/run.meta" 2>/dev/null | sed -n "s/^$1=//p" | head -1; }
 
-# --- set up the run dir ------------------------------------------------------
-mkdir -p "$RUN_DIR" "$LOG_DIR" || die "cannot create $RUN_DIR"
-cp -R "$ROOT/bench/tasks/$task/." "$RUN_DIR/" || die "copy failed"
-(
-  cd "$RUN_DIR" &&
-  git init -q -b main &&
-  git add -A &&
-  git -c user.name=bench -c user.email=bench@localhost commit -q -m "bench: start"
-) || die "git set-up failed in $RUN_DIR"
+if [ "$RESUME" = 0 ]; then
+  for d in "$RUN_DIR" "$LOG_DIR" "$DEST" "$DEST.bench"; do
+    [ -e "$d" ] && die "already exists: $d (use a new BENCH_RUN_ID)"
+  done
+
+  # --- set up the run dir ------------------------------------------------------
+  mkdir -p "$RUN_DIR" "$LOG_DIR" || die "cannot create $RUN_DIR"
+  cp -R "$ROOT/bench/tasks/$task/." "$RUN_DIR/" || die "copy failed"
+  (
+    cd "$RUN_DIR" &&
+    git init -q -b main &&
+    git add -A &&
+    git -c user.name=bench -c user.email=bench@localhost commit -q -m "bench: start"
+  ) || die "git set-up failed in $RUN_DIR"
+else
+  # --- resume: reuse the run dir and its logs ------------------------------------
+  [ -d "$RUN_DIR" ] || die "nothing to resume: run dir $RUN_DIR is missing"
+  [ -d "$LOG_DIR" ] || die "nothing to resume: $LOG_DIR is missing"
+  PREV_N="$(last_call_n "$LOG_DIR")"
+  [ "$PREV_N" -gt 0 ] || die "nothing to resume: no call-N.jsonl in $LOG_DIR"
+  i="$PREV_N"
+  while [ "$i" -ge 1 ] && [ -z "$SID" ]; do
+    SID="$($JQ -r 'select(.session_id != null) | .session_id' "$LOG_DIR/call-$i.jsonl" 2>/dev/null | tail -1)"
+    i=$((i - 1))
+  done
+  [ -n "$SID" ] || die "nothing to resume: no session_id in $LOG_DIR/call-*.jsonl"
+  s="$(meta_get secs)"; case "$s" in ''|*[!0-9]*) ;; *) PREV_SECS="$s" ;; esac
+  s="$(meta_get resumes)"; case "$s" in ''|*[!0-9]*) ;; *) RESUMES="$s" ;; esac
+  RESUMES=$((RESUMES + 1))
+  # calls.tsv backfill for runs made before it existed (labels from the recipe)
+  if [ ! -s "$LOG_DIR/calls.tsv" ]; then
+    T="$(sed -n 's/^plan continue turns: //p' "$LOG_DIR/dream-team.txt" 2>/dev/null)"
+    case "$T" in ''|*[!0-9]*) T=$((PREV_N - 1)) ;; esac
+    i=1
+    while [ "$i" -le "$PREV_N" ]; do
+      if [ "$contender" != dream-team ]; then st=main
+      elif [ "$i" -eq 1 ]; then st=plan
+      elif [ "$i" -le $((1 + T)) ]; then st=plan-continue
+      elif [ "$i" -eq $((2 + T)) ]; then st=spec
+      else st=build; fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$st" new "?" "?" >> "$LOG_DIR/calls.tsv"
+      i=$((i + 1))
+    done
+  fi
+  CUT="$(tail -1 "$LOG_DIR/calls.tsv" | cut -f2)"
+  [ -n "$CUT" ] || die "cannot tell which call was cut off ($LOG_DIR/calls.tsv)"
+  echo "bench/run.sh: resuming $contender $task at step $CUT (session $SID, resume $RESUMES)"
+  # wait for the limit to reset (not counted as active time)
+  if limit_hit "$LOG_DIR"; then
+    target=$(( $(limit_reset_epoch "$LOG_DIR") + ${BENCH_RESET_MARGIN:-90} ))
+    while [ "$(bench_now)" -lt "$target" ]; do
+      left=$((target - $(bench_now)))
+      [ "$left" -gt 60 ] && left=60
+      echo "bench/run.sh: usage limit; waiting until $(date -r "$target" '+%F %T') to resume"
+      sleep "$left"
+    done
+  fi
+fi
 
 BRIEF="$(cat "$RUN_DIR/brief.md")"
 case "$task" in
@@ -148,8 +223,10 @@ stop_contender() {
 # --- seal -----------------------------------------------------------------------
 take_lock run "$contender $task $RUN_DIR" || die "cannot take the run lock"
 start="$(date +%s)"
-DEADLINE=$((start + ${BENCH_RUN_TIMEOUT:-14400}))
-call_n=0
+DEADLINE=$((start + ${BENCH_RUN_TIMEOUT:-14400} - PREV_SECS))
+call_n="$PREV_N"
+STEP=main
+KIND=new
 RC=0
 RC_LABEL=""
 RECORDED=0
@@ -159,7 +236,7 @@ record_results() { # label: write run.json, run.meta and audit.txt (once)
   [ "$RECORDED" = 1 ] && return 0
   RECORDED=1
   local label="$1" secs results="" r i=1 missing=0
-  secs=$(( $(date +%s) - start ))
+  secs=$(( PREV_SECS + $(date +%s) - start ))
   while [ "$i" -le "$call_n" ]; do
     r="$($JQ -c 'select(.type == "result")' "$LOG_DIR/call-$i.jsonl" 2>/dev/null | tail -1)"
     if [ -z "$r" ]; then r='{"type":"result","missing":true}'; missing=1; fi
@@ -178,7 +255,7 @@ record_results() { # label: write run.json, run.meta and audit.txt (once)
   local cost tokens
   cost="$($JQ -r '.total_cost_usd' "$LOG_DIR/run.json")"
   tokens="$($JQ -r '.tokens' "$LOG_DIR/run.json")"
-  echo "rc=$label secs=$secs cost_usd=$cost tokens=$tokens" > "$LOG_DIR/run.meta"
+  echo "rc=$label secs=$secs cost_usd=$cost tokens=$tokens resumes=$RESUMES" > "$LOG_DIR/run.meta"
   # contamination audit: our streams, dream-team's logs, claude's own session transcripts
   local enc
   enc="$(printf '%s' "$RUN_DIR" | sed 's/[^A-Za-z0-9]/-/g')"
@@ -218,6 +295,12 @@ trap 'INTERRUPTED=1; exit 143' TERM
 for t in "${TMPDIR:-/tmp}" /tmp "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"; do
   [ -n "$t" ] && rm -rf "${t%/}"/playwright-transform-cache* 2>/dev/null
 done
+if [ "$RESUME" = 1 ]; then
+  # the earlier copy-back is kept aside; a fresh one is made at the end
+  ts="$(date +%s)"
+  [ -e "$DEST" ] && mv "$DEST" "$DEST.pre-resume-$ts"
+  [ -e "$DEST.bench" ] && mv "$DEST.bench" "$DEST.bench.pre-resume-$ts"
+fi
 seal_all
 if [ -r "$JUDGE/README.md" ] || ls "$ROOT/.git" >/dev/null 2>&1; then
   echo "bench/run.sh: could not seal the judge" >&2
@@ -233,15 +316,20 @@ cd "$RUN_DIR" || exit 2
 # multi-agent runs short in r1. BENCH_RUN_TIMEOUT still bounds the run.
 # claude runs in its own process group (perl setpgrp) so the whole tree can be
 # killed; a watcher enforces the overall BENCH_RUN_TIMEOUT deadline.
-claude_call() {
-  local prompt="$1" remaining rc
+claude_call() { # prompt [flags...]
+  local prompt="$1"
   shift
+  claude_exec "$prompt" "$@"
+}
+claude_exec() { # args after `claude -p`; logs N, $STEP, $KIND, rc, secs to calls.tsv
+  local remaining rc t0
   call_n=$((call_n + 1))
+  t0="$(date +%s)"
   remaining=$((DEADLINE - $(date +%s)))
   if [ "$remaining" -le 0 ]; then RC_LABEL=timeout; return 124; fi
   perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' \
     env CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
-    claude -p "$prompt" "$@" --output-format stream-json --verbose \
+    claude -p "$@" --output-format stream-json --verbose \
     > "$LOG_DIR/call-$call_n.jsonl" 2> "$LOG_DIR/call-$call_n.err" &
   CLAUDE_PID=$!
   perl -e 'setpgrp(0, 0); sleep $ARGV[0]; open(my $f, ">", $ARGV[2]); close $f; kill "-TERM", $ARGV[1]; sleep 10; kill "-KILL", $ARGV[1];' \
@@ -258,8 +346,9 @@ claude_call() {
   if [ -e "$LOG_DIR/.timed-out" ]; then
     rm -f "$LOG_DIR/.timed-out"
     RC_LABEL=timeout
-    return 124
+    rc=124
   fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$call_n" "$STEP" "$KIND" "$rc" "$(( $(date +%s) - t0 ))" >> "$LOG_DIR/calls.tsv"
   return "$rc"
 }
 
@@ -269,79 +358,113 @@ call_text() {
     "$LOG_DIR/call-$1.jsonl" 2>/dev/null
 }
 
+# recipe flags and env per contender (bench/contenders.md)
 case "$contender" in
   product-team)
     export PT_BENCH_AUTO_APPROVE=1
-    claude_call "/product-team $BRIEF
+    FLAGS=(--allowedTools "$ALLOW" --settings '{"enabledPlugins":{"superpowers@synced":true}}') ;;
+  superpowers-only)
+    FLAGS=(--allowedTools "$ALLOW") ;;
+  plain-claude)
+    FLAGS=(--settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands --allowedTools "$ALLOW") ;;
+  dream-team)
+    export DREAM_TEAM_LOG_DIR="$RUN_DIR/.bench-logs"
+    FLAGS=(--plugin-dir "$DT" --allowedTools "$ALLOW" --settings '{"enabledPlugins":{"superpowers@synced":false}}') ;;
+esac
+
+# dream-team recipe steps, from a given point (used by a fresh run and a resume)
+dt_turns_used() { awk -F'\t' '$2 == "plan-continue" && $3 == "new"' "$LOG_DIR/calls.tsv" 2>/dev/null | wc -l | tr -d ' '; }
+dt_plan_loop() { # keep the plan conversation going until the handoff (cap 5 turns)
+  local turns
+  turns="$(dt_turns_used)"
+  while [ "$RC" -eq 0 ] && ! call_text "$call_n" | grep -qF "Brainstorming complete." && [ "$turns" -lt 5 ]; do
+    turns=$((turns + 1))
+    STEP=plan-continue KIND=new
+    claude_call "No human is available. Accept your recommended option for every open question and proceed to the handoff.
 
 $NO_HUMAN
 
-$STAY" \
-      --allowedTools "$ALLOW" --settings '{"enabledPlugins":{"superpowers@synced":true}}'
+$STAY" --continue "${FLAGS[@]}"
     RC=$?
-    ;;
-  superpowers-only)
-    claude_call "Build this per the brief using your skills. $NO_HUMAN Brief: $BRIEF
+  done
+  echo "plan continue turns: $turns" > "$LOG_DIR/dream-team.txt"
+}
+dt_spec() {
+  [ "$RC" -eq 0 ] || return 0
+  STEP=spec KIND=new
+  claude_call "/dream-team:spec-delegated
+No human is available: treat the summary as confirmed and write the spec now.
 
-$STAY" \
-      --allowedTools "$ALLOW"
-    RC=$?
-    ;;
-  plain-claude)
-    claude_call "Build this per the brief. $NO_HUMAN Brief: $BRIEF
+$NO_HUMAN
 
-$STAY" \
-      --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands \
-      --allowedTools "$ALLOW"
-    RC=$?
-    ;;
-  dream-team)
-    export DREAM_TEAM_LOG_DIR="$RUN_DIR/.bench-logs"
-    DTF=(--plugin-dir "$DT" --allowedTools "$ALLOW" --settings '{"enabledPlugins":{"superpowers@synced":false}}')
-    claude_call "/dream-team:plan $BRIEF
+$STAY" --continue "${FLAGS[@]}"
+  RC=$?
+}
+dt_build() {
+  [ "$RC" -eq 0 ] || return 0
+  SPEC="$(ls -t specs/*.md 2>/dev/null | head -1)"
+  if [ -z "$SPEC" ]; then
+    echo "bench/run.sh: dream-team wrote no spec in specs/" >&2
+    RC=1
+    return 0
+  fi
+  STEP=build KIND=new
+  claude_call "/dream-team:build $SPEC
+
+$NO_HUMAN
+
+$STAY" "${FLAGS[@]}"
+  RC=$?
+}
+
+if [ "$RESUME" = 1 ]; then
+  STEP="$CUT" KIND=resume
+  claude_exec --resume "$SID" "$RESUME_PROMPT" "${FLAGS[@]}"
+  RC=$?
+  if [ "$contender" = dream-team ]; then
+    case "$CUT" in
+      plan|plan-continue) dt_plan_loop; dt_spec; dt_build ;;
+      spec) dt_build ;;
+    esac
+  fi
+else
+  case "$contender" in
+    product-team)
+      claude_call "/product-team $BRIEF
+
+$NO_HUMAN
+
+$STAY" "${FLAGS[@]}"
+      RC=$?
+      ;;
+    superpowers-only)
+      claude_call "Build this per the brief using your skills. $NO_HUMAN Brief: $BRIEF
+
+$STAY" "${FLAGS[@]}"
+      RC=$?
+      ;;
+    plain-claude)
+      claude_call "Build this per the brief. $NO_HUMAN Brief: $BRIEF
+
+$STAY" "${FLAGS[@]}"
+      RC=$?
+      ;;
+    dream-team)
+      STEP=plan
+      claude_call "/dream-team:plan $BRIEF
 
 BENCHMARK RUN — no human is available. For every question you would ask, state your recommended answer, adopt it, and continue without waiting. Choose: execution tier = delegated; playwright = false; pick the design direction yourself. Finish with the 'Brainstorming complete.' handoff.
 
 $NO_HUMAN
 
-$STAY" "${DTF[@]}"
-    RC=$?
-    turns=0
-    while [ "$RC" -eq 0 ] && ! call_text "$call_n" | grep -qF "Brainstorming complete." && [ "$turns" -lt 5 ]; do
-      turns=$((turns + 1))
-      claude_call "No human is available. Accept your recommended option for every open question and proceed to the handoff.
-
-$NO_HUMAN
-
-$STAY" --continue "${DTF[@]}"
+$STAY" "${FLAGS[@]}"
       RC=$?
-    done
-    echo "plan continue turns: $turns" > "$LOG_DIR/dream-team.txt"
-    if [ "$RC" -eq 0 ]; then
-      claude_call "/dream-team:spec-delegated
-No human is available: treat the summary as confirmed and write the spec now.
-
-$NO_HUMAN
-
-$STAY" --continue "${DTF[@]}"
-      RC=$?
-    fi
-    if [ "$RC" -eq 0 ]; then
-      SPEC="$(ls -t specs/*.md 2>/dev/null | head -1)"
-      if [ -z "$SPEC" ]; then
-        echo "bench/run.sh: dream-team wrote no spec in specs/" >&2
-        RC=1
-      else
-        claude_call "/dream-team:build $SPEC
-
-$NO_HUMAN
-
-$STAY" "${DTF[@]}"
-        RC=$?
-      fi
-    fi
-    ;;
-esac
+      dt_plan_loop
+      dt_spec
+      dt_build
+      ;;
+  esac
+fi
 
 FINISHED=1
 cd / || true
