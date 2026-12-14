@@ -161,8 +161,9 @@ Run from the project root (this session's folder). In order:
 Dispatch `pt-planner` with: the brief (full text), project root, new or
 existing, client country if known, the slug to use, and "write
 .product-team/spec.md and reply in your format". Then check:
-`grep -cE '^- AC-[0-9]+' .product-team/spec.md` > 0, and every `PRD-n n/a`
-has a reason. Commit: `git add .product-team/spec.md && git commit -qm "spec"`,
+`grep -cE '^- AC-[0-9]+' .product-team/spec.md` > 0, and every
+`grep -E '^- PRD-[0-9]+ n/a:' .product-team/spec.md` line has a reason
+(anchored: a `PRD-n n/a` inside any other line does not count). Commit: `git add .product-team/spec.md && git commit -qm "spec"`,
 then record the commit: `spec_sha` = `git rev-parse HEAD` in state.json.
 
 **Design (stage `design`).** Dispatch `pt-designer` with: the brief, project
@@ -313,7 +314,8 @@ Then fill `prd` from evidence only: 1 (ACs and D-n), 4–9, 11, 13 (visible) fro
 10, 13 (code) from pt-security; 2 from `green == true` plus your own run of
 the checks; 3 from the jq count in production-ready.md; 12 from pt-release
 (Step 8); 5 also needs every `design_review` phase `match` at all 3
-widths. `na` only where the approved spec has `PRD-<n> n/a: <reason>`.
+widths. `na` only where the approved spec has a line
+`- PRD-<n> n/a: <reason>` (`grep -E '^- PRD-[0-9]+ n/a:'`).
 Any `fail` → back to the builder (same loop).
 
 **Local server:** build if there is a build script (`npm run build`), then
@@ -322,14 +324,18 @@ if defined, else `python3 -m http.server <port> --directory <dir or .>`);
 wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:<port>/`
 gives 200. Stop servers you started (by PID) when the step ends.
 
-**Final design check (stage `design-final`).** If the security or QA fix
-loops changed any UI file since the last design review
-(`git diff --name-only "$(jq -r '[.design_review[]?.commit] | last // empty' .product-team/state.json)" HEAD -- '*.css' '*.scss' '*.html' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' '*.njk' '*.hbs' '*.ejs' 'views/**' 'components/**' 'templates/**'`
-prints anything), run pt-design-reviewer once more on the local production
-build with `phase final` and every route. Record it as
+**Final design check (stage `design-final`, after `qa`).** Take the last
+recorded design review commit:
+`c="$(jq -r '[.design_review[]?.commit // empty] | last // empty' .product-team/state.json)"`.
+Re-run the design review when `c` is empty (none recorded) **or**
+`git diff --name-only "$c" HEAD -- '*.css' '*.scss' '*.html' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' '*.njk' '*.hbs' '*.ejs' 'views/**' 'components/**' 'templates/**'`
+prints anything or fails. Re-run = pt-design-reviewer once on the local
+production build with `phase final` and every route; record
 `design_review.final` (with `commit` = `git rev-parse --short HEAD`).
-Findings → builder → integrity check → re-check, same loop and cap. No UI
-change → copy the last phase's result into `design_review.final` with a note.
+Findings → builder → integrity check → re-check, same loop and cap. If any
+fix round changed a file, run pt-qa `verify` once more afterwards (same
+URL; failures go back through the Step 7 loop). Otherwise copy the last
+phase's result into `design_review.final` with a note.
 
 ## Step 8 — Release (stages `preview`, `gate2`, `deploy`, `postdeploy`)
 

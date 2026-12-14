@@ -11,7 +11,8 @@
 //   <page>-<engine>-<width>-error.png    first form submitted empty (if a form)
 //   metrics.json  [{page, engine, width, overflowX, scrollWidth, innerWidth,
 //                   bodyFontPx, smallTargets:[{selector,w,h}] (off-screen,
-//                   clipped/sr-only and inline text links are exempt, WCAG 2.5.8),
+//                   clipped/sr-only and inline text links are exempt, WCAG 2.5.8;
+//                   a visually hidden native input is measured by its label),
 //                   hovered, errorState (validation seen before the shot),
 //                   focus:[{selector,visible,outlinePx,boxShadow}] (visible =
 //                   outline >= 2px or a box-shadow not there unfocused),
@@ -100,8 +101,18 @@ function measure() {
   const targets = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], summary')]
     .filter(shown);
   window.__ptBase = new Map(targets.map((el) => [el, getComputedStyle(el).boxShadow]));
+  // A visually hidden native input is judged by its label's box instead.
+  const boxOf = (el) => {
+    if (el.tagName === 'INPUT' && hiddenVisually(el)) {
+      const lab = el.labels && el.labels[0];
+      return lab && shown(lab) && !hiddenVisually(lab) ? lab : null;
+    }
+    return hiddenVisually(el) || inlineLink(el) ? null : el;
+  };
+  const seen = new Set();
   const smallTargets = targets
-    .filter((el) => !hiddenVisually(el) && !inlineLink(el))
+    .map(boxOf)
+    .filter((el) => el && !seen.has(el) && seen.add(el))
     .map((el) => { const r = el.getBoundingClientRect(); return { selector: sel(el), w: Math.round(r.width), h: Math.round(r.height) }; })
     .filter((t) => t.w < 44 || t.h < 44);
   return {

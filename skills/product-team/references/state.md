@@ -62,7 +62,7 @@ protected globs is.
 |---|---|---|
 | `slug` | string | kebab-case project/job name; branch is `pt/<slug>` |
 | `branch` | string | working git branch, always `pt/<slug>` (never `main`) |
-| `stage` | string | last stage started, one of: `preflight`, `spec`, `design`, `gate1`, `tests`, `design-final` (after `qa`), `build:<phase>`, `review:<phase>`, `refine`, `security`, `qa`, `preview`, `gate2`, `deploy`, `postdeploy`, `report`, `done`, `stopped` |
+| `stage` | string | last stage started, one of: `preflight`, `spec`, `design`, `gate1`, `tests`, `build:<phase>`, `review:<phase>`, `refine`, `security`, `qa`, `design-final`, `preview`, `gate2`, `deploy`, `postdeploy`, `report`, `done`, `stopped` |
 | `round` | integer | fix round within the current review/QA loop, 0–5; at 5 without a clean result → `stage: "stopped"` and report to the user |
 | `gates.spec` | object | Gate 1 (spec + design): `approved` boolean, `at` ISO-8601 UTC or `null`, `design` true once design.md was shown and approved with the spec |
 | `gates.preview` | object | Gate 2: `approved`, `at`, `url` (preview URL, or local URL when the host has no previews) |

@@ -29,10 +29,9 @@
 # command is blocked when it both names a protected path (or a parent of one,
 # or a wildcard that could expand to one) and contains a write form. False
 # positives are accepted; scripts/pt-integrity.sh catches anything that slips by.
-# A slash-only word (`/`, `//`) means the filesystem root only as a redirect
-# target or an argument of a file-mutating command (rm, cp, mv, chmod, ...):
-# elsewhere (`a / 2` in interpreter code, `grid-column: 1 / -1` in a heredoc)
-# it is not a path.
+# A slash-only word (`/`, `//`) in a writing command means the filesystem
+# root, except inside interpreter code (`node -e 'a / 2'`) and data heredoc
+# bodies (`grid-column: 1 / -1`), which pt_strip_code blanks out first.
 #
 # bash 3.2 / BSD userland compatible (macOS).
 
@@ -287,42 +286,72 @@ pt_slash_only() {
   case "$1" in /*) [ -z "$(printf '%s' "$1" | tr -d /)" ] ;; *) return 1 ;; esac
 }
 
-# Echo a slash-only word that is a redirect target or an argument of a
-# file-mutating command (also inside `bash -c '...'` and `eval`).
+# The command with interpreter code and data heredoc bodies blanked out:
+# the word after -e/-c/-p/--eval/--print of node, deno, bun, python*, perl,
+# ruby, php becomes CODE, and heredoc bodies become blank, except when the
+# heredoc feeds a shell (bash, sh, zsh, dash, ksh), whose body is commands.
+# Quotes are respected; everything else is kept as is.
+pt_strip_code() {
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001" }
+    function basename(x) { sub(/^.*\//, "", x); return x }
+    function endword(   b, d) {
+      if (w == "") return
+      b = w; gsub(/["\047\\]/, "", b)
+      if (hdnext) {
+        d = b; sub(/^-/, "", d); hdel = d; hdnext = 0; hdshell = (cmd ~ /^(bash|sh|zsh|dash|ksh)$/)
+        out = out w
+      } else if (code) { out = out "CODE"; code = 0 }
+      else {
+        if (cmd == "" && b !~ /=/ && b !~ /^(sudo|env|command|exec|nohup|time|nice)$/) cmd = basename(b)
+        else if (cmd ~ /^(node|deno|bun|python[0-9.]*|perl|ruby|php)$/ && b ~ /^(-e|-c|-p|-E|--eval|--print|-ne|-pe|-lne|-lpe)$/) code = 1
+        out = out w
+      }
+      w = ""
+    }
+    {
+      s = $0; n = length(s); q = ""; w = ""; out = ""; cmd = ""; code = 0; hdnext = 0; hdel = ""; lt = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q != "") { w = w c; if (c == q) q = ""; else if (c == "\\" && q == "\"") { i++; w = w substr(s, i, 1) } ; continue }
+        if (c == "\"" || c == "\047") { q = c; w = w c; lt = 0; continue }
+        if (c == "<") { endword(); lt++; out = out c; if (lt == 2 && hdel == "") hdnext = 1; continue }
+        if (hdnext && c == "-" && w == "") { out = out c; continue }
+        if (c ~ /[ \t]/) { if (!(hdnext && w == "")) endword(); out = out c; continue }
+        lt = 0
+        if (c ~ /[;|&()\n]/) {
+          endword(); out = out c
+          if (c != "\n") { cmd = ""; code = 0 }
+          if (c == "\n") {
+            cmd = ""; code = 0
+            if (hdel != "") {
+              # skip the body up to and including the terminator line
+              body = ""; j = i + 1
+              while (j <= n) {
+                k = index(substr(s, j), "\n"); line = (k ? substr(s, j, k - 1) : substr(s, j))
+                t = line; sub(/^\t+/, "", t)
+                body = body (t == hdel ? "" : (hdshell ? line : "")) "\n"
+                j = (k ? j + k : n + 1)
+                if (t == hdel) break
+              }
+              out = out body; i = j - 1; hdel = ""; hdshell = 0
+            }
+          }
+          continue
+        }
+        w = w c
+      }
+      endword(); printf "%s", out
+    }'
+}
+
+# Echo a slash-only word (`/`, `//`: the filesystem root) left in a writing
+# command once interpreter code and data heredoc bodies are blanked out.
 pt_bash_root_target() {
-  local w cmdw="" redir=0 inner=""
-  while IFS= read -r w; do
-    case "$w" in
-      ";") cmdw=""; redir=0; inner=""; continue ;;
-      ">") redir=1; continue ;;
-    esac
-    case "$w" in *[[:cntrl:]]*) w="$(pt_unprotect "$w")" ;; esac
-    if [ "$redir" = 1 ]; then
-      redir=0
-      pt_slash_only "$w" && { printf '%s' "$w"; return 0; }
-      continue
-    fi
-    if [ "$inner" = 1 ]; then
-      inner=""
-      pt_bash_root_target "$w" && return 0
-      continue
-    fi
-    if [ -z "$cmdw" ]; then
-      case "$w" in *=*) continue ;; esac
-      case "${w##*/}" in sudo | env | command | exec | nohup | time | nice | xargs) continue ;; esac
-      case "$w" in *" "*) pt_bash_root_target "$w" && return 0; continue ;; esac
-      cmdw="${w##*/}"
-      [ "$cmdw" = eval ] && inner=1
-      continue
-    fi
-    case "$cmdw:$w" in bash:-c | sh:-c | zsh:-c | dash:-c) inner=1; continue ;; esac
-    case "$cmdw" in
-      rm | rmdir | unlink | shred | cp | mv | chmod | chown | ln | rsync | tee | dd | truncate | touch | \
-        mkdir | install | ditto)
-        if pt_slash_only "$w" || pt_slash_only "${w#*=}"; then printf '%s' "$w"; return 0; fi ;;
-    esac
+  local t
+  while IFS= read -r t; do
+    pt_slash_only "$t" && { printf '%s' "$t"; return 0; }
   done <<EOF
-$(pt_bash_wwords "$1")
+$(pt_bash_tokens "$(pt_strip_code "$1")")
 EOF
   return 1
 }

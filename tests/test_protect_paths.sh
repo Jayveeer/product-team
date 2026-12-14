@@ -361,6 +361,7 @@ env_probe 0 "allow-only qa: cd root && node scratch in /tmp" "$(bash_json "cd \"
 env_probe 2 "allow-only qa: cd root && write src blocked" "$(bash_json "cd \"$proj\" && echo x > src/a.js")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
 
 echo "lone '/' is the root only as a write target (fix round 1, I3)"
+tab="$(printf '\t')"
 css_heredoc="cat > src/grid.css <<'EOF'${nl}.page { display: grid; }${nl}.wide { grid-column: 1 / -1; }${nl}EOF"
 js_heredoc="cat > /tmp/pt-shots.cjs <<'EOF'${nl}const base = process.argv[2];${nl}await page.goto(base + '/');${nl}const half = w / 2;${nl}EOF"
 for c in "node -e \"u.split('/')\"" "node -e \"console.log(a / 2)\"" "python3 -c 'print(3/4)'" \
@@ -377,6 +378,18 @@ for c in "rm -rf /" "rm -rf //" "cp x /" "echo x > /" "echo x >> //" "mv a.txt /
 done
 expect_bash 2 "rm -rf /."
 expect_bash 2 "cd / && rm -rf tests/e2e"
+echo "lone '/' with any write-form command stays blocked (fix round 2)"
+for c in "tar -xf a.tar -C /" "find / -name x -delete" "find / -name spec.md -exec cp x {} ;" "unzip a.zip -d /" \
+  "wget -P / http://x" "sed -i s/a/b/ /" "sed -i '' s/a/b/ /" "perl -pi -e s/a/b/ /" "curl -o / http://x" \
+  "curl --output-dir / -O http://x/a" "python3 -c 'print(1)' > /" "node -e 'x' /" \
+  "bash <<'EOF'${nl}rm -rf /${nl}EOF" "sh -s <<EOF${nl}cp x /${nl}EOF"; do
+  expect_bash 2 "$c"
+  env_probe 2 "reviewer allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=.product-team/design-review/**"
+done
+for c in "node <<'EOF'${nl}console.log(6 / 3)${nl}EOF" "python3 - <<'EOF'${nl}print(3 / 4)${nl}EOF" \
+  "cat <<-EOF > /tmp/pt-n.txt${nl}${tab}a / b${nl}${tab}EOF"; do
+  expect_bash 0 "$c"
+done
 
 echo "PT_GIT_DENY: extra git subcommands reserved for the lead (designer)"
 gd() { env_probe "$1" "git-deny: $2" "$(bash_json "$2")" "PT_ALLOW_ONLY=.product-team/design.md" "PT_GIT_DENY=add:commit:stash:push"; }

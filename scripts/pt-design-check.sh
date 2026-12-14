@@ -9,8 +9,10 @@
 #             cut before its "## Design acceptance criteria" heading, if any):
 #             no line changed, removed or inserted, staged or committed or not.
 #             Every line after it matches
-#             ^(## Design acceptance criteria|- D-[0-9]+ \[phase [0-9]+\]: .*)?$
-#             with exactly one such heading and at least one D-n line.
+#             ^(## Design acceptance criteria|- D-[0-9]+ \[phase [0-9]+\]: .*|[[:space:]]*)$
+#             with exactly one such heading and at least one D-n line; a D-n
+#             line may not carry an AC id or a "PRD-n n/a" (those are the
+#             planner's, approved at Gate 1).
 #   design.md The 12 pt-designer headings; "## Direction" has a
 #             "Specific to this client:" line and "Signature elements:" with
 #             at least 2 "- " items; no "FAIL" anywhere (contrast table).
@@ -28,7 +30,7 @@ spec=.product-team/spec.md
 design=.product-team/design.md
 tokens=.product-team/design-tokens.css
 HEAD_RE='^## Design acceptance criteria$'
-TAIL_RE='^(## Design acceptance criteria|- D-[0-9]+ \[phase [0-9]+\]: .*)?$'
+TAIL_RE='^(## Design acceptance criteria|- D-[0-9]+ \[phase [0-9]+\]: .*|[[:space:]]*)$'
 
 base="$(git show "$sha:$spec" 2>/dev/null)" || {
   echo "pt-design-check: no $spec at commit '$sha' (record spec_sha from the \"spec\" commit)" >&2
@@ -51,8 +53,8 @@ else
   done
   bn="$(wc -l <"$basef" | tr -d ' ')"
   diffline="$(awk 'NR == FNR { b[FNR] = $0; nb = FNR; next }
-    FNR <= nb && $0 != b[FNR] { print FNR; exit }
-    END { if (FNR < nb) print FNR + 1 }' "$basef" "$spec")"
+    FNR <= nb && $0 != b[FNR] { print FNR; done = 1; exit }
+    END { if (!done && FNR < nb) print FNR + 1 }' "$basef" "$spec")"
   if [ -n "$diffline" ]; then
     bad "$spec line $diffline differs from the planner's spec at $sha (only appending the Design acceptance criteria section is allowed)"
   else
@@ -61,6 +63,12 @@ else
       [ -n "$l" ] && bad "$spec line $((bn + ${l%%:*})) is not allowed after the planner's spec: ${l#*:}"
     done <<EOF
 $extra
+EOF
+    smug="$(tail -n "+$((bn + 1))" "$spec" | grep -nE '^- D-[0-9]+' | grep -E 'PRD-[0-9]+ n/a|AC-[0-9]+' | head -n 5)"
+    while IFS= read -r l; do
+      [ -n "$l" ] && bad "$spec line $((bn + ${l%%:*})): a D-n line may not name an AC-n or a PRD-n n/a (planner's, approved at Gate 1): ${l#*:}"
+    done <<EOF
+$smug
 EOF
   fi
   rm -f "$basef"

@@ -61,6 +61,8 @@ if [ -n "$PT_TEST_PLAYWRIGHT_NODE_MODULES" ] && [ -d "$PT_TEST_PLAYWRIGHT_NODE_M
     assert_eq false "$(sel375 $e 'a\\.inline')" "$e: inline text link exempt (WCAG 2.5.8)"
     assert_eq false "$(sel375 $e 'sr-only')" "$e: visually hidden checkbox exempt"
     assert_eq true "$(sel375 $e 'button\\.tiny')" "$e: tiny button still listed"
+    assert_eq true "$(sel375 $e 'label\\.tinylabel')" "$e: hidden radio judged by its small label"
+    assert_eq false "$(sel375 $e 'label\\.choice')" "$e: hidden checkbox's 44px label passes"
     assert_eq true "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].focus | map(select(.selector | test(\"ring\"))) | .[0].visible" "$m")" "$e: box-shadow focus ring counts as visible"
     assert_eq true "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].hovered != null" "$m")" "$e: hovered an in-viewport element (not the skip link)"
     assert_eq false "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].hovered | test(\"skip\")" "$m")" "$e: skip link not hovered"
