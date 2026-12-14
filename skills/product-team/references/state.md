@@ -31,6 +31,7 @@ protected globs is.
     "spec":    { "approved": true,  "at": "2026-12-12T10:04:00Z", "approved_by": "user", "design": true },
     "preview": { "approved": false, "at": null, "url": null }
   },
+  "spec_sha": "9d0e7a3",
   "snapshot_commit": "4f2c1ab",
   "green": true,
   "prd": { "1": "pass", "2": "pass", "3": "fail", "12": "na" },
@@ -43,9 +44,12 @@ protected globs is.
       "selector": "form#book button[type=submit]" }
   ],
   "design_review": {
-    "2": { "round": 2, "verdict": "match",
+    "2": { "round": 2, "verdict": "match", "commit": "b71c0de",
            "widths": { "375": "match", "768": "match", "1440": "match" },
-           "screenshots": ".product-team/design-review/phase-2-round-2" }
+           "screenshots": ".product-team/design-review/phase-2-round-2" },
+    "final": { "round": 1, "verdict": "match", "commit": "e02a9f1",
+           "widths": { "375": "match", "768": "match", "1440": "match" },
+           "screenshots": ".product-team/design-review/final-round-1" }
   },
   "design_proposals": [
     { "text": "Raise footer link colour to #5a5a5a (3.9:1 -> 6.0:1)", "answer": "no" }
@@ -58,11 +62,12 @@ protected globs is.
 |---|---|---|
 | `slug` | string | kebab-case project/job name; branch is `pt/<slug>` |
 | `branch` | string | working git branch, always `pt/<slug>` (never `main`) |
-| `stage` | string | last stage started, one of: `preflight`, `spec`, `design`, `gate1`, `tests`, `build:<phase>`, `review:<phase>`, `refine`, `security`, `qa`, `preview`, `gate2`, `deploy`, `postdeploy`, `report`, `done`, `stopped` |
+| `stage` | string | last stage started, one of: `preflight`, `spec`, `design`, `gate1`, `tests`, `design-final` (after `qa`), `build:<phase>`, `review:<phase>`, `refine`, `security`, `qa`, `preview`, `gate2`, `deploy`, `postdeploy`, `report`, `done`, `stopped` |
 | `round` | integer | fix round within the current review/QA loop, 0–5; at 5 without a clean result → `stage: "stopped"` and report to the user |
 | `gates.spec` | object | Gate 1 (spec + design): `approved` boolean, `at` ISO-8601 UTC or `null`, `design` true once design.md was shown and approved with the spec |
 | `gates.preview` | object | Gate 2: `approved`, `at`, `url` (preview URL, or local URL when the host has no previews) |
 | `gates.*.approved_by` | string | `"user"` (AskUserQuestion answer) or `"bench-auto"` (only when `scripts/pt-bench-guard.sh` exited 0) |
+| `spec_sha` | string | the "spec" commit (moved only when the lead commits a planner change at Gate 1); `scripts/pt-design-check.sh <spec_sha>` compares spec.md with it so the designer can only append its section |
 | `snapshot_commit` | string | commit holding the protected files the last `pt-integrity.sh snapshot` fingerprinted; the lead restores tampered files from it |
 | `green` | boolean or absent | written only by `require-green.sh`: `true` when checks pass, `false` after 5 blocked stops; absent = not yet run |
 | `prd` | object | keys `"1"`…`"13"` (items of `production-ready.md`), values `"pass"`, `"fail"`, `"na"`; a missing key = not yet checked. `"na"` only with a matching `PRD-<n> n/a: <reason>` line in the approved spec |
@@ -74,7 +79,7 @@ protected globs is.
 | `findings[].screenshot`, `.selector` | string or absent | `DR-n` only: screenshot path under `.product-team/design-review/` and the CSS selector (a `DR-n` cites a screenshot plus a selector or file:line) |
 | `findings[].status` | string | `open`, `fixed` (re-checked by the finder), `wontfix` (minor only, reason in report), `preexisting` (existing site, untouched part: reported, not fixed), `dismissed` (builder disputed it with evidence and the lead ruled the finding wrong) |
 | `findings[].dispute` | object or absent | set when pt-builder replied `disputed`: `{ "evidence": "<builder's evidence>", "ruling": "upheld" \| "dismissed", "reason": "<lead's reason>" }`; `upheld` keeps the finding `open` |
-| `design_review` | object | per phase number (string key): `round` (shared with pt-reviewer's loop), `verdict` `"match"` or `"needs fixes"`, `widths` `{"375","768","1440"}` each `"match"` or `"needs fixes"`, `screenshots` (folder of the last round). A phase passes only with `verdict: "match"` and all 3 widths `"match"` |
+| `design_review` | object | per phase number (string key) plus `final` (after security and QA, when they changed UI files): `round` (shared with pt-reviewer's loop), `commit` (HEAD when reviewed), `verdict` `"match"` or `"needs fixes"`, `widths` `{"375","768","1440"}` each `"match"` or `"needs fixes"`, `screenshots` (folder of the last round). A phase passes only with `verdict: "match"` and all 3 widths `"match"` |
 | `design_proposals` | array | existing sites: one per "Proposals for Jayveer" item in design.md, `{text, answer: "yes" \| "no" \| "unanswered"}`; only `yes` is applied (bench mode: `no`) |
 | `cost_notes` | string | free text: token/time notes per stage, for the report and benchmark |
 
@@ -119,6 +124,8 @@ Rules:
 - Contrast: <n> pairs, lowest <ratio> (<pair>) · Laws named: <list>
 - Design ACs: D-1..D-<n>: <passed>/<n> (3 engines)
 - Design review: phase <n>: match at 375 / 768 / 1440 (round <r>) · screenshots `.product-team/design-review/phase-<n>-round-<r>/`
+- Final design check (after security/QA): <match (round <r>) | not needed: no UI file changed>
+- Signature elements seen at all widths: <list> · banned defaults found: <none | list>
 - Proposals for Jayveer (existing sites): <item: yes/no/unanswered, or "none">
 
 ## Findings

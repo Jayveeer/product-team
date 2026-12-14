@@ -179,7 +179,7 @@ $(hooks_block "$GD")"
 expect_violation "$d" "permissionMode present" "permissionMode"
 
 echo "design team"
-DESIGNER_PP="PT_ALLOW_ONLY='.product-team/design.md:.product-team/design-tokens.css:.product-team/spec.md' $PP"
+DESIGNER_PP="PT_ALLOW_ONLY='.product-team/design.md:.product-team/design-tokens.css:.product-team/spec.md' PT_GIT_DENY='add:commit:stash' $PP"
 DREV_PP="PT_ALLOW_ONLY='.product-team/design-review/**' $PP"
 d="$tmp/design-good"
 good_set "$d"
@@ -207,6 +207,13 @@ agent "$d" pt-designer "model: opus
 tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
 $(hooks_block "$GD")"
 expect_violation "$d" "designer without protect-paths" "PT_ALLOW_ONLY"
+d="$tmp/designer-nogitdeny"
+good_set "$d"
+agent "$d" pt-designer "model: opus
+tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+$(hooks_block "PT_ALLOW_ONLY='.product-team/design.md' $PP
+$GD")"
+expect_violation "$d" "designer without PT_GIT_DENY add/commit" "PT_GIT_DENY"
 d="$tmp/designer-appcode"
 good_set "$d"
 agent "$d" pt-designer "model: opus

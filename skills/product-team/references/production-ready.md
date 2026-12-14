@@ -92,8 +92,9 @@ them, not by reading code:
 - **Design note:** the tests prove it works; whether it matches the
   approved design.md at each width is pt-design-reviewer's check during
   each build phase (`design_review` in state.json: `match` at 375, 768 and
-  1440, screenshots in WebKit, Chromium, Firefox). PRD-5 is not `pass`
-  while any phase's design review is not `match`.
+  1440, screenshots in WebKit, Chromium, Firefox), plus a final design
+  review when security or QA fixes changed UI files. PRD-5 is not `pass`
+  while any `design_review` entry (`final` included) is not `match`.
 - **n/a:** never.
 
 ### 6. Accessibility: no serious/critical axe violations; keyboard navigation works; WCAG 2.1 AA colour contrast.

@@ -162,23 +162,28 @@ Dispatch `pt-planner` with: the brief (full text), project root, new or
 existing, client country if known, the slug to use, and "write
 .product-team/spec.md and reply in your format". Then check:
 `grep -cE '^- AC-[0-9]+' .product-team/spec.md` > 0, and every `PRD-n n/a`
-has a reason. Commit: `git add .product-team/spec.md && git commit -qm "spec"`.
+has a reason. Commit: `git add .product-team/spec.md && git commit -qm "spec"`,
+then record the commit: `spec_sha` = `git rev-parse HEAD` in state.json.
 
 **Design (stage `design`).** Dispatch `pt-designer` with: the brief, project
 root, new or existing, and "spec at .product-team/spec.md; write design.md,
 design-tokens.css and the Design acceptance criteria section; reply in your
-format". Then check, and SendMessage the designer to fix any failure:
+format". On a resume at this stage the section may already exist: tell the
+designer to edit it, never to add a second one. Then run, and SendMessage
+the designer to fix every line it prints:
 
 ```sh
-git diff -U0 -- .product-team/spec.md | grep '^-' | grep -v '^--- '         # must print nothing (append only)
-grep -n '^## Design acceptance criteria' .product-team/spec.md                # present, after all planner sections
-grep -cE '^- D-[0-9]+ \[phase [0-9]+\]' .product-team/spec.md               # > 0
-grep -n 'FAIL' .product-team/design.md                                         # nothing (contrast table)
-grep -nE 'https?://' .product-team/design-tokens.css                           # nothing (no font/CSS host)
-grep -c '^## ' .product-team/design.md                                         # >= 12 (pt-designer's headings)
+bash "$HOME/product-team/scripts/pt-design-check.sh" "$(jq -r .spec_sha .product-team/state.json)"; echo "exit=$?"
 ```
-A spec change outside the appended section: `git checkout -- .product-team/spec.md`
-and SendMessage the designer. Commit:
+It compares spec.md with the file at `spec_sha` (so staged or committed
+edits count too): the planner part unchanged, line for line; after it only
+the one `## Design acceptance criteria` heading, blank lines and
+`- D-n [phase n]: ...` lines; design.md headings, the `Specific to this
+client:` paragraph and at least 2 `Signature elements:`; no `FAIL` in
+design.md; no `//` URL or `@import` in the tokens outside comments. Exit 1
+with a planner-part line named → `git checkout "$(jq -r .spec_sha
+.product-team/state.json)" -- .product-team/spec.md` and SendMessage the
+designer to re-append its section. Exit 0 → commit:
 `git add .product-team/spec.md .product-team/design.md .product-team/design-tokens.css && git commit -qm "design"`.
 
 **Gate 1 (spec + design).** Show: goal, AC count and phases, deploy target,
@@ -186,9 +191,13 @@ PRD exceptions, compliance notes (AU flags), defaults taken, open questions;
 then the design: direction line, fonts, contrast (lowest ratio), D-n count,
 laws named, and for existing sites every "Proposals for Jayveer" item (each
 needs its own yes; unanswered = not applied). AskUserQuestion "Approve this
-spec and design?" options **Approve** / **Change something**. Change →
-SendMessage the planner (spec) or the designer (look), re-run the design
-checks, re-commit, ask again. Approved → `gates.spec = {approved:true,
+spec and design?" options **Approve** / **Change something**. Change to
+the spec → SendMessage the planner, then commit its change
+(`git commit -qm "spec: <change>" -- .product-team/spec.md`) and set
+`spec_sha` to that commit **before** any design check, so the user's change
+is never reverted; then SendMessage the designer if the design or its D-n
+must follow. Change to the look → SendMessage the designer. Either way: run
+pt-design-check.sh again, commit "design", ask again. Approved → `gates.spec = {approved:true,
 at:<now>, approved_by:"user", design:true}` (bench: `"bench-auto"`, both
 auto-approved, proposals "no"). After Gate 1 the spec and design never
 change without the user (a design fix that only restores AA contrast, a
@@ -260,7 +269,7 @@ For each phase in the spec, in order:
    continues you for re-checks." Wait for both.
 3. Record every finding in `findings` (mapped severity, `status: open`; for
    `DR-n` also `screenshot` and `selector`) and the design verdict per width
-   in `design_review`. Both `clean` and `match` → stop the server, next
+   in `design_review` (with `commit` = `git rev-parse --short HEAD`). Both `clean` and `match` → stop the server, next
    phase. Else one fix round: SendMessage the builder ("reply to the lead
    only; do not SendMessage the reviewers") the open Critical/Important rows
    of both (plus cheap Minor ones if you choose) → integrity check → rebuild
@@ -313,6 +322,15 @@ if defined, else `python3 -m http.server <port> --directory <dir or .>`);
 wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:<port>/`
 gives 200. Stop servers you started (by PID) when the step ends.
 
+**Final design check (stage `design-final`).** If the security or QA fix
+loops changed any UI file since the last design review
+(`git diff --name-only "$(jq -r '[.design_review[]?.commit] | last // empty' .product-team/state.json)" HEAD -- '*.css' '*.scss' '*.html' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' '*.njk' '*.hbs' '*.ejs' 'views/**' 'components/**' 'templates/**'`
+prints anything), run pt-design-reviewer once more on the local production
+build with `phase final` and every route. Record it as
+`design_review.final` (with `commit` = `git rev-parse --short HEAD`).
+Findings → builder → integrity check → re-check, same loop and cap. No UI
+change → copy the last phase's result into `design_review.final` with a note.
+
 ## Step 8 — Release (stages `preview`, `gate2`, `deploy`, `postdeploy`)
 
 1. `git status --porcelain` must be empty (run files are in
@@ -340,7 +358,8 @@ gives 200. Stop servers you started (by PID) when the step ends.
    needed, rollback, cost and time. `git add .product-team/report.md && git commit -qm "product team report"`.
 2. Final check, all must hold: `jq .green` is `true`; every `prd` key
    `"1"`…`"13"` is `pass` or `na`; zero open critical/important findings
-   (`DR-n` included); every `design_review` phase is `match`;
+   (`DR-n` included); every `design_review` entry, `final` included, is
+   `match`;
    `pt-integrity.sh verify` exits 0. If not, the result line says "not
    production ready" and why.
 3. GitHub (only if `git remote get-url origin` is on github.com; never in

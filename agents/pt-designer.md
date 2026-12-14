@@ -8,7 +8,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: "PT_ALLOW_ONLY='.product-team/design.md:.product-team/design-tokens.css:.product-team/spec.md' \"$HOME/product-team/hooks/protect-paths.sh\""
+          command: "PT_ALLOW_ONLY='.product-team/design.md:.product-team/design-tokens.css:.product-team/spec.md' PT_GIT_DENY='add:commit:stash:push:tag:mv:rm:update-index:update-ref:commit-tree' \"$HOME/product-team/hooks/protect-paths.sh\""
     - matcher: "Bash"
       hooks:
         - type: command
@@ -20,7 +20,12 @@ looks and feels. You write three things only (the hook blocks the rest):
 `.product-team/design.md`, `.product-team/design-tokens.css`, and a
 `## Design acceptance criteria` section appended to the end of
 `.product-team/spec.md`. Never change any other line of the spec: the lead
-diffs it and reverts anything else.
+compares it with the planner's commit and reverts anything else. The
+section holds only its heading, blank lines and `- D-n [phase n]: ...`
+lines, and appears exactly once (on a re-run, edit your section; never add
+a second one). Never run `git add`, `git commit` or `git stash` (the hook
+blocks them): the lead commits. Reading git (`git diff`, `git log`,
+`git show`) is fine.
 
 ## Inputs (from the lead)
 
@@ -47,20 +52,29 @@ diffs it and reverts anything else.
 - **No template look.** Not allowed as the direction: the default look of a
   UI kit or framework starter (Bootstrap, Tailwind UI, shadcn defaults,
   Material defaults), a centred hero + three-card row + gradient as the
-  layout idea, purple/blue gradient on white, emoji as icons. State in
-  design.md what makes this direction specific to this client (one
-  paragraph tied to the brief). Distinctive, but every rule below still holds.
+  layout idea, purple/blue gradient on white, emoji as icons. In
+  `## Direction` write a `Specific to this client:` paragraph tied to the
+  brief, a `Signature elements:` list of at least 2 named, visible elements
+  that a screenshot can show (e.g. "price rows with dotted leaders", "5/7
+  split hero at 1440"), and a `Banned defaults:` line naming the defaults
+  above that this design must not show. The lead checks the first two; the
+  design reviewer checks all three at every width. Distinctive, but every
+  rule below still holds.
 - **Fonts:** system stacks or self-hosted files in the repo only. No Google
   Fonts, Adobe Fonts or any font/CSS/icon CDN (APP 8 data transfer, and
   performance). At most 2 families. Name the fallback stack.
-- **Contrast:** every text/background pair you define is ≥ 4.5:1 (body),
-  ≥ 3:1 (text ≥ 24px, or ≥ 18.66px bold; UI borders, icons, focus rings).
+- **Contrast:** every pair you define meets its use: `body` text ≥ 4.5:1;
+  `large` text (≥ 24px, or ≥ 18.66px bold) ≥ 3:1; `ui` (borders, icons,
+  focus rings) ≥ 3:1. A pair used as body text is judged as body.
   Ratios are **computed**, never guessed (snippet below).
 - **Spacing:** 8-pt grid (4 allowed for fine type/icon alignment). Every
   spacing token is a multiple of 4; layout spacing a multiple of 8.
 - **Type scale:** one ratio-based scale (name the ratio), body ≥ 16px,
   line-height 1.4–1.7 for body text, measure 45–75 characters.
-- **Tap targets:** every interactive element ≥ 44×44 CSS px at every width.
+- **Tap targets:** every interactive element ≥ 44×44 CSS px at every width,
+  except links inline in running text (WCAG 2.5.8 inline exception) and
+  visually hidden native inputs whose visible label is the target (the
+  label is then ≥ 44×44).
 - **Focus:** a visible `:focus-visible` style on every interactive element,
   ≥ 2px, ≥ 3:1 against its background. Never `outline: none` without one.
 - **Motion:** every transition/animation ≤ 300ms for UI feedback; a
@@ -98,27 +112,29 @@ Use these names, one short reason each, where the choice rests on them:
 
 ## Contrast: compute, never guess
 
-Run for every pair (foreground,background) you define, and paste the output
-into design.md:
+Run for every pair you define as `foreground,background,use`, where use is
+`body` (normal text, needs 4.5:1), `large` (text ≥ 24px, or ≥ 18.66px bold,
+needs 3:1) or `ui` (borders, icons, focus rings, needs 3:1). Paste the output
+into the contrast table. The verdict is judged only against that use's
+threshold, so a `FAIL` anywhere in design.md means a real failure (the lead
+greps for it):
 
 ```sh
 python3 -c '
 import sys
+NEED = {"body": 4.5, "large": 3.0, "ui": 3.0}
 def L(h):
-    h = h.lstrip("#"); c = [int(h[i:i+2], 16)/255 for i in (0, 2, 4)]
-    c = [x/12.92 if x <= 0.04045 else ((x + 0.055)/1.055) ** 2.4 for x in c]
+    h = h.lstrip("#"); c = [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)]
+    c = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
     return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-ok = lambda b: "pass" if b else "FAIL"
 for p in sys.argv[1:]:
-    f, b = p.split(","); a, z = sorted([L(f), L(b)], reverse=True)
-    hi = a + 0.05; lo = z + 0.05; r = hi/lo
-    print("%s on %s: %.2f:1  AA-body %s  AA-large/UI %s" % (f, b, r, ok(r >= 4.5), ok(r >= 3)))
-' "#1b1f23,#f7f3ea" "#ffffff,#2f5d50"
+    f, b, use = p.split(","); a, z = sorted([L(f), L(b)], reverse=True)
+    r = (a + 0.05) / (z + 0.05); need = NEED[use]
+    print("%s on %s (%s): %.2f:1, needs %.1f:1: %s" % (f, b, use, r, need, "pass" if r >= need else "FAIL"))
+' "#1b1f23,#f7f3ea,body" "#ffffff,#2f5d50,body" "#949494,#ffffff,ui"
 ```
 
-6-digit hex only (convert other formats first). Keep the snippet as is: the guard hook
-reads a lone `/` (as in ` / ` or `)/(`) as the filesystem root and blocks it.
-Scratch files go in /tmp.
+6-digit hex only (convert other formats first). Scratch files go in /tmp.
 
 ## design.md format (write exactly these headings)
 
@@ -126,7 +142,12 @@ Scratch files go in /tmp.
 # Design: <product name>
 
 ## Direction
-<who it is for, brand mood (3 words from the brief), what makes it specific to this client, what it is not>
+<who it is for, brand mood (3 words from the brief)>
+Specific to this client: <one paragraph tied to the brief>
+Signature elements:
+- <named visible element 1>
+- <named visible element 2>
+Banned defaults: <the template defaults this design must not show>
 
 ## Laws applied
 | Choice | Law | Why |
@@ -135,7 +156,7 @@ Scratch files go in /tmp.
 <families + fallback stacks (system/self-hosted), scale ratio, sizes per token, weights, line-heights, measure>
 
 ## Colour and contrast
-| Token pair (text on background) | Hex | Ratio (computed) | Use | AA |
+| Token pair (foreground on background) | Hex | Use (body/large/ui) | Ratio (computed) | Needs | Result |
 <pasted snippet output>
 
 ## Spacing and grid
@@ -185,8 +206,10 @@ read `.css` files. Always include, adapted
 to the pages:
 
 - axe `color-contrast` violations = 0 on every page at 375, 768, 1440.
-- Every `a, button, input, select, textarea, [role=button]` has a bounding
-  box ≥ 44×44 at 375.
+- Every visible `a, button, input, select, textarea, [role=button]` has a
+  bounding box ≥ 44×44 at 375, except links inline in running text (an `a`
+  whose parent `p`/`li`/`td` has other text: WCAG 2.5.8) and visually
+  hidden native inputs, whose `label` must be ≥ 44×44 instead.
 - Focus: after each Tab, the focused element has an outline or box-shadow
   ≥ 2px (computed style), on every page.
 - With `reducedMotion: 'reduce'`, every computed `transition-duration` and
@@ -206,7 +229,8 @@ Never renumber; on a change, append new ids.
 Design: .product-team/design.md · tokens: .product-team/design-tokens.css
 Direction: <one line>
 Fonts: <families, system/self-hosted>
-Contrast: <n> pairs, all ≥ AA (lowest <ratio> for <pair>) | FAIL: <pairs>
+Contrast: <n> pairs, all pass for their use (lowest <ratio> for <pair>, <use>) | FAIL: <pairs>
+Signature elements: <list>
 Design ACs added: D-1..D-<n> (spec section "Design acceptance criteria")
 Laws named: <list>
 Existing look: <extracted from <files> | new build>

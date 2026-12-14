@@ -12,6 +12,10 @@
 #                    Bash: a command with a write form is blocked when it names
 #                    a project path outside the globs (paths outside the
 #                    project, e.g. /tmp, stay allowed).
+#        PT_GIT_DENY (optional) colon-separated git subcommands that are
+#                    reserved for the lead for this role too, on top of the
+#                    built-in list (e.g. `add:commit:stash` for pt-designer).
+#                    `git stash list|show` stay allowed.
 #        PT_DENY_READ (optional) colon-separated globs the role may not read
 #                    via Read, Grep, Glob or Bash. A glob without `/` matches
 #                    the file name at any depth (`*.js`); PT_ALLOW_ONLY globs
@@ -25,6 +29,10 @@
 # command is blocked when it both names a protected path (or a parent of one,
 # or a wildcard that could expand to one) and contains a write form. False
 # positives are accepted; scripts/pt-integrity.sh catches anything that slips by.
+# A slash-only word (`/`, `//`) means the filesystem root only as a redirect
+# target or an argument of a file-mutating command (rm, cp, mv, chmod, ...):
+# elsewhere (`a / 2` in interpreter code, `grid-column: 1 / -1` in a heredoc)
+# it is not a path.
 #
 # bash 3.2 / BSD userland compatible (macOS).
 
@@ -274,10 +282,57 @@ EOF
   return 1
 }
 
+# 0 if the word is only slashes (`/`, `//`).
+pt_slash_only() {
+  case "$1" in /*) [ -z "$(printf '%s' "$1" | tr -d /)" ] ;; *) return 1 ;; esac
+}
+
+# Echo a slash-only word that is a redirect target or an argument of a
+# file-mutating command (also inside `bash -c '...'` and `eval`).
+pt_bash_root_target() {
+  local w cmdw="" redir=0 inner=""
+  while IFS= read -r w; do
+    case "$w" in
+      ";") cmdw=""; redir=0; inner=""; continue ;;
+      ">") redir=1; continue ;;
+    esac
+    case "$w" in *[[:cntrl:]]*) w="$(pt_unprotect "$w")" ;; esac
+    if [ "$redir" = 1 ]; then
+      redir=0
+      pt_slash_only "$w" && { printf '%s' "$w"; return 0; }
+      continue
+    fi
+    if [ "$inner" = 1 ]; then
+      inner=""
+      pt_bash_root_target "$w" && return 0
+      continue
+    fi
+    if [ -z "$cmdw" ]; then
+      case "$w" in *=*) continue ;; esac
+      case "${w##*/}" in sudo | env | command | exec | nohup | time | nice | xargs) continue ;; esac
+      case "$w" in *" "*) pt_bash_root_target "$w" && return 0; continue ;; esac
+      cmdw="${w##*/}"
+      [ "$cmdw" = eval ] && inner=1
+      continue
+    fi
+    case "$cmdw:$w" in bash:-c | sh:-c | zsh:-c | dash:-c) inner=1; continue ;; esac
+    case "$cmdw" in
+      rm | rmdir | unlink | shred | cp | mv | chmod | chown | ln | rsync | tee | dd | truncate | touch | \
+        mkdir | install | ditto)
+        if pt_slash_only "$w" || pt_slash_only "${w#*=}"; then printf '%s' "$w"; return 0; fi ;;
+    esac
+  done <<EOF
+$(pt_bash_wwords "$1")
+EOF
+  return 1
+}
+
 # Echo the first token of the command that touches a protected path.
+# Slash-only tokens are left to pt_bash_root_target.
 pt_bash_protected_token() {
   local t
   while IFS= read -r t; do
+    pt_slash_only "$t" && continue
     if pt_token_touches "$t"; then printf '%s' "$t"; return 0; fi
   done <<EOF
 $(pt_bash_tokens "$1")
@@ -366,6 +421,9 @@ EOF
 # pt_git_reserved <subcommand> <args>: 0 if this git invocation is lead-only.
 pt_git_reserved() {
   local sub="$1" args=" $2 " first
+  if [ -n "${PT_GIT_DENY:-}" ] && [ -n "$sub" ] && [ "$sub" != stash ]; then
+    case ":$PT_GIT_DENY:" in *":$sub:"*) return 0 ;; esac
+  fi
   case "$sub" in
     checkout | restore | clean | apply | am | merge | pull | rebase | revert | cherry-pick) return 0 ;;
     reset)
@@ -532,6 +590,7 @@ EOP
       esac
     fi
     case "$w" in *=*) w="${w#*=}" ;; esac
+    [ "$target" = 0 ] && pt_slash_only "$w" && continue
     pt_allow_candidate "$w" "$target" || continue
     abs="$(pt_abs "$w" "$PT_CWD")"
     if pt_is_ancestor "$abs"; then printf '%s' "$w"; return 0; fi
@@ -787,6 +846,7 @@ EOF
         exit 2
       fi
       if pt_has_write_form "$cmd"; then
+        hit="$(pt_bash_root_target "$cmd")" && pt_block "$hit"
         hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
         hit="$(pt_bash_runs_hit "$cmd")" && pt_block "$hit"
         if pt_allow_set; then

@@ -360,6 +360,35 @@ expect_bash 2 "cd \"$proj\" && echo x > \"$proj/tests/e2e/a.spec.ts\""
 env_probe 0 "allow-only qa: cd root && node scratch in /tmp" "$(bash_json "cd \"$proj\" && node /tmp/pt-x.cjs > /tmp/pt-out.txt")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
 env_probe 2 "allow-only qa: cd root && write src blocked" "$(bash_json "cd \"$proj\" && echo x > src/a.js")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
 
+echo "lone '/' is the root only as a write target (fix round 1, I3)"
+css_heredoc="cat > src/grid.css <<'EOF'${nl}.page { display: grid; }${nl}.wide { grid-column: 1 / -1; }${nl}EOF"
+js_heredoc="cat > /tmp/pt-shots.cjs <<'EOF'${nl}const base = process.argv[2];${nl}await page.goto(base + '/');${nl}const half = w / 2;${nl}EOF"
+for c in "node -e \"u.split('/')\"" "node -e \"console.log(a / 2)\"" "python3 -c 'print(3/4)'" \
+  "python3 -c 'print(3 / 4)'" "node -e 'console.log((1 + 2)/(3 + 4))'" "$css_heredoc" "$js_heredoc"; do
+  expect_bash 0 "$c"
+  [ "$c" = "$css_heredoc" ] && continue # writes src/: the builder's, not the reviewer's
+  env_probe 0 "reviewer allow-only: bash [$c] allowed" "$(bash_json "$c")" "PT_ALLOW_ONLY=.product-team/design-review/**"
+done
+env_probe 2 "reviewer allow-only: css heredoc into src still blocked" "$(bash_json "$css_heredoc")" "PT_ALLOW_ONLY=.product-team/design-review/**"
+for c in "rm -rf /" "rm -rf //" "cp x /" "echo x > /" "echo x >> //" "mv a.txt /" "tee / < x" "chmod -R 777 /" \
+  "rm -rf \"/\"" "node -e 'x' && rm -rf /" "bash -c 'rm -rf /'" "eval \"rm -rf /\"" "sudo rm -rf /" "dd if=x of=/"; do
+  expect_bash 2 "$c"
+  env_probe 2 "reviewer allow-only: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=.product-team/design-review/**"
+done
+expect_bash 2 "rm -rf /."
+expect_bash 2 "cd / && rm -rf tests/e2e"
+
+echo "PT_GIT_DENY: extra git subcommands reserved for the lead (designer)"
+gd() { env_probe "$1" "git-deny: $2" "$(bash_json "$2")" "PT_ALLOW_ONLY=.product-team/design.md" "PT_GIT_DENY=add:commit:stash:push"; }
+for c in "git add .product-team/spec.md" "git commit -qm x" "git -C . commit -am x" "git stash" "git push" \
+  "cd src && git add -A" "git status && git add ."; do
+  gd 2 "$c"
+done
+for c in "git diff" "git log --oneline -3" "git show HEAD:.product-team/spec.md" "git status --short" "git stash list"; do
+  gd 0 "$c"
+done
+env_probe 0 "git-deny unset: git add allowed" "$(bash_json "git add src/a.js")" "PT_PROTECT=tests/e2e/**"
+
 echo "design team: allow-only globs read from the real agent files"
 # agent_allow <agent>: the PT_ALLOW_ONLY value in agents/<agent>.md (first one).
 agent_allow() { sed -n "s/.*PT_ALLOW_ONLY='\([^']*\)'.*/\1/p" "$here/../agents/$1.md" 2>/dev/null | head -n 1; }
@@ -388,6 +417,11 @@ for c in "echo x > styles.css" "echo ':root{}' > src/tokens.css" "sed -i '' s/a/
   "echo x > .product-team/state.json"; do
   dz 2 "bash [$c] blocked" "$(bash_json "$c")"
 done
+DESIGNER_GITDENY="$(sed -n "s/.*PT_GIT_DENY='\([^']*\)'.*/\1/p" "$here/../agents/pt-designer.md" | head -n 1)"
+for c in "git add .product-team/spec.md" "git commit -qm design" "git stash"; do
+  env_probe 2 "designer: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=$DESIGNER_ALLOW" "PT_GIT_DENY=$DESIGNER_GITDENY"
+done
+env_probe 0 "designer: git diff allowed" "$(bash_json "git diff -- .product-team/spec.md")" "PT_ALLOW_ONLY=$DESIGNER_ALLOW" "PT_GIT_DENY=$DESIGNER_GITDENY"
 dr() { env_probe "$1" "design-reviewer: $2" "$3" "PT_ALLOW_ONLY=$DREV_ALLOW"; }
 for c in "mkdir -p .product-team/design-review" \
   "npx playwright screenshot --browser=webkit --viewport-size=375,812 http://localhost:4173/ .product-team/design-review/home-webkit-375.png" \

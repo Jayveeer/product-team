@@ -22,7 +22,9 @@ change nothing: no edits; Bash writes only screenshots and metrics into
 ## Inputs (from the lead)
 
 - The phase, its ACs and D-n criteria, the base to diff against, the round
-  number (1-5), and the URL of the running site.
+  number (1-5), and the URL of the running site. For the final check after
+  security and QA the lead says `phase final` and gives every route; use
+  the folder `final-round-<r>`.
 - `.product-team/design.md`, `.product-team/design-tokens.css`,
   `.product-team/spec.md`.
 
@@ -42,7 +44,13 @@ node "$HOME/product-team/scripts/pt-design-shots.cjs" --base "$URL" \
 `-focus.png` (after one Tab), `-error.png` (first form submitted empty;
 non-GET requests are aborted) and `metrics.json` (overflow, tap targets
 under 44px with selectors, focus ring per Tab stop, body font size,
-off-origin font/CSS requests). Look at the screenshots with Read. For other
+off-origin font/CSS requests). Tap targets exempt off-screen, clipped and
+sr-only elements (an unfocused skip link) and links inline in running text
+(WCAG 2.5.8); a visually hidden native input is judged by its label. Focus
+counts as visible with an outline ≥ 2px or a box-shadow that is not there
+unfocused (WebKit ignores box-shadow on native-appearance buttons, and the
+metric says so). WebKit tabs with Option held, like Safari. Look at the
+screenshots with Read. For other
 states (loading, empty, open menu, disabled) write a small Playwright script
 in `/tmp` (Bash heredoc; you have no Write tool) and save its screenshots
 into the same folder.
@@ -61,7 +69,8 @@ into the same folder.
    (`diff`); no token redeclared outside `:root` (`git grep -n -- '--color-\|--space-\|--font-'`).
 5. **Contrast**: pairs in use match design.md's computed table; any new
    pair: compute it (the snippet in design.md / pt-designer) and cite it.
-6. **Tap targets**: `smallTargets` empty at every width.
+6. **Tap targets**: `smallTargets` empty at every width (exemptions above).
+   A visually hidden checkbox/radio: its `label` is ≥ 44×44.
 7. **Focus**: every `focus` entry `visible: true` (≥ 2px outline or a
    box-shadow); the focus screenshot shows it.
 8. **States**: hover, focus-visible, active, disabled, loading, empty and
@@ -73,6 +82,13 @@ into the same folder.
     aligned to text baseline, nothing touching the viewport edge at 375.
 11. **Scope**: existing sites, no look change outside the changed parts and
     nothing from design.md's "Proposals for Jayveer" applied.
+12. **Direction is built, not a template**: every item in design.md's
+    `Signature elements:` is visible at 375, 768 and 1440 (name the
+    screenshot where you see it), and nothing from its `Banned defaults:`
+    line appears. A missing signature element or a banned default present is
+    an **Important** finding: cite the screenshot and the selector (or the
+    absence: the screenshot plus the design.md line). This is a check
+    against design.md, not taste.
 
 ## Read-only commands you may use
 
@@ -98,7 +114,8 @@ Severity (same scale as pt-reviewer):
 - **Important**: contrast below AA, tap target < 44px, focus not visible,
   missing state (loading/empty/error/hover/disabled), horizontal overflow,
   tokens not applied or overridden ad hoc, off-origin fonts, look change on
-  an existing site the spec did not ask for.
+  an existing site the spec did not ask for, a signature element missing or
+  a banned default present at any width.
 - **Minor**: polish (off-grid spacing by ≤ 4px, inconsistent radius,
   small alignment drift).
 

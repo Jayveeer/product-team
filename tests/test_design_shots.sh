@@ -55,6 +55,17 @@ if [ -n "$PT_TEST_PLAYWRIGHT_NODE_MODULES" ] && [ -d "$PT_TEST_PLAYWRIGHT_NODE_M
   assert_eq false "$(jq '[.[] | select(.engine=="webkit" and .width==375)][0].smallTargets | map(.selector) | any(test("big"))' "$m")" "44px targets not listed"
   assert_eq true "$(jq '[.[] | select(.engine=="chromium" and .width==375)][0].focus | map(select(.visible==false)) | map(.selector) | any(test("nofocus"))' "$m")" "outline:none element flagged as invisible focus"
   assert_eq true "$(jq 'all(.[]; .blockedRequests | type == "array")' "$m")" "non-GET requests recorded as blocked (array per page)"
+  sel375() { jq "[.[] | select(.engine==\"$1\" and .width==375)][0].smallTargets | map(.selector) | any(test(\"$2\"))" "$m"; }
+  for e in webkit chromium; do
+    assert_eq false "$(sel375 $e 'skip')" "$e: off-screen skip link not a small target"
+    assert_eq false "$(sel375 $e 'a\\.inline')" "$e: inline text link exempt (WCAG 2.5.8)"
+    assert_eq false "$(sel375 $e 'sr-only')" "$e: visually hidden checkbox exempt"
+    assert_eq true "$(sel375 $e 'button\\.tiny')" "$e: tiny button still listed"
+    assert_eq true "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].focus | map(select(.selector | test(\"ring\"))) | .[0].visible" "$m")" "$e: box-shadow focus ring counts as visible"
+    assert_eq true "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].hovered != null" "$m")" "$e: hovered an in-viewport element (not the skip link)"
+    assert_eq false "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].hovered | test(\"skip\")" "$m")" "$e: skip link not hovered"
+    assert_eq true "$(jq "[.[] | select(.engine==\"$e\" and .width==375)][0].errorState" "$m")" "$e: error state rendered before the screenshot"
+  done
   assert_eq 16 "$(jq '[.[] | select(.width==375)][0].bodyFontPx' "$m")" "body font size measured"
 else
   echo "  skip full run (set PT_TEST_PLAYWRIGHT_NODE_MODULES)"

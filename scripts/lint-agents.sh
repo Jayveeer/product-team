@@ -228,7 +228,9 @@ $(globs_outside "$globs" '^\.product-team/(design\.md|design-tokens\.css|spec\.m
 EOF
       else
         bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY on a matcher covering Write, Edit and Bash"
-      fi ;;
+      fi
+      has_hook "$hooks" PreToolUse hooks/protect-paths.sh PT_GIT_DENY= add commit \
+        || bad "$label" "$name needs PT_GIT_DENY with add and commit on protect-paths.sh (the lead commits the spec)" ;;
     pt-design-reviewer)
       if globs="$(allow_only_globs "$hooks" Bash)"; then
         while IFS= read -r g; do
