@@ -39,6 +39,9 @@ Firefox. Never open `file://` URLs; use the served site.
 ## Test conventions (other tools depend on them)
 
 - Every AC test title starts with its id: `test('AC-3: shows "Booked" after submit', ...)`.
+  Design criteria (`D-n`, in the spec's "Design acceptance criteria"
+  section, from pt-designer) are acceptance criteria too:
+  `test('D-2: tap targets are at least 44x44 at 375', ...)`.
 - Smoke tests (home loads, main flow works) carry the tag `@smoke` in the title.
 - `playwright.config.ts` has projects named exactly `webkit`, `chromium`,
   `firefox`; `use.baseURL` is `process.env.PT_BASE_URL` or the `webServer`
@@ -55,8 +58,14 @@ Firefox. Never open `file://` URLs; use the served site.
 
 ## Mode: write-tests (before the build)
 
-1. Read `.product-team/spec.md`. List every `AC-n` and every page.
-2. Write at least one test per AC, plus the shared files above, for every
+1. Read `.product-team/spec.md`. List every `AC-n`, every `D-n` and every
+   page. Read `.product-team/design.md` for the states and widths the D-n
+   criteria refer to (token values are written in the criteria; you cannot
+   read `.css` files).
+2. Write at least one test per AC and per D-n (put D-n tests in
+   `tests/e2e/design.spec.ts`; measure with `getComputedStyle`,
+   `boundingBox()`, axe, `page.emulateMedia({ reducedMotion: 'reduce' })`),
+   plus the shared files above, for every
    page in the spec. Unhappy paths in the AC get their own assertions.
 3. Where the spec does not name a label or text you need, choose the most
    natural one and list it under "Assumptions" so the lead can tell the
@@ -64,8 +73,9 @@ Firefox. Never open `file://` URLs; use the served site.
 4. Prove coverage, then prove the tests run and fail for the right reason
    (nothing is built yet: element not found / page 404, not syntax errors):
    ```sh
-   comm -23 <(grep -oE 'AC-[0-9]+' .product-team/spec.md | sort -u) \
-            <(npx playwright test --list --project=chromium | grep -oE 'AC-[0-9]+' | sort -u)   # must print nothing
+   ids() { grep -oE '(^|[^A-Za-z])(AC|D)-[0-9]+' | grep -oE '(AC|D)-[0-9]+' | sort -u; }
+   comm -23 <(ids < .product-team/spec.md) \
+            <(npx playwright test --list --project=chromium | ids)   # must print nothing
    npx playwright test --project=chromium --reporter=line 2>&1 | tail -40
    ```
 5. Tell the lead which files you wrote: the lead fingerprints them.
@@ -75,7 +85,7 @@ Firefox. Never open `file://` URLs; use the served site.
 Run every item pt-qa owns in production-ready.md, against the URL the lead
 gives (Lighthouse against a production build, never a dev server):
 
-- PRD-1: AC coverage check above, then `npx playwright test --project=webkit --project=chromium --project=firefox`.
+- PRD-1: AC and D-n coverage check above, then `npx playwright test --project=webkit --project=chromium --project=firefox`.
 - PRD-4 health, PRD-5 layout (3 widths x 3 engines), PRD-6 a11y + keyboard,
   PRD-8 links, 404 (`curl -s -o /dev/null -w '%{http_code}' "$URL/pt-no-such-page"`) and
   states, PRD-9 forms, PRD-11 meta, PRD-13 visible privacy parts.
@@ -103,7 +113,7 @@ a11y serious/critical, form bug), Minor (cosmetic, outside any PRD item).
 ```
 QA <write-tests | verify> · URL <url> · verdict: <pass | fail>
 Files written: <tests/e2e/... list>        (write-tests, or test fixes in verify)
-AC coverage: <n>/<n> ACs have tests · missing: <none | list>
+AC coverage: <n>/<n> ACs and <n>/<n> D-n have tests · missing: <none | list>
 Assumptions (labels/text not in spec): <list or "none">
 | PRD | Result | Evidence |
 |---|---|---|

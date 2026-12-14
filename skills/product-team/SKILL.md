@@ -1,6 +1,6 @@
 ---
 name: product-team
-description: Runs the product team (pt-planner, pt-builder, pt-reviewer, pt-refiner, pt-security, pt-qa, pt-release) on a website or web app from brief to a verified, production-ready release, with two approval gates (spec, preview). Use only when the user types /product-team <brief text or path to a brief>.
+description: Runs the product team (pt-planner, pt-designer, pt-builder, pt-reviewer, pt-design-reviewer, pt-refiner, pt-security, pt-qa, pt-release) on a website or web app from brief to a verified, production-ready release, with two approval gates (spec + design, preview). Use only when the user types /product-team <brief text or path to a brief>.
 argument-hint: <brief text or path to a brief>
 disable-model-invocation: true
 ---
@@ -31,8 +31,10 @@ step 1.
   relative paths in Bash; do not pass the absolute project path as an
   argument (e.g. `--directory <root>`, `rm <root>`): the guard hook treats the
   root as containing protected files. Scratch files go in /tmp."
-- One agent at a time; wait for its result before the next step. Keep each
-  agent's id: fix rounds continue the same agent with SendMessage.
+- One agent at a time; wait for its result before the next step. One
+  exception: in Step 4, pt-reviewer and pt-design-reviewer (both read-only)
+  run together; wait for both. Keep each agent's id: fix rounds continue the
+  same agent with SendMessage.
 - Update `state.json` at every stage (jq to a temp file + `mv`, never rewrite
   it; see state.md):
   ```sh
@@ -41,13 +43,16 @@ step 1.
 - After every agent result, add a line to `cost_notes` (agent, tokens, minutes
   from the Agent result).
 - Severity mapping into state: Critical→`critical`, Important→`important`,
-  Minor→`minor`. Finding ids keep the agent's (`R-n`, `S-n`, `Q-n`).
+  Minor→`minor`. Finding ids keep the agent's (`R-n`, `DR-n`, `S-n`, `Q-n`).
 - Loop cap: each loop (review per phase, security, QA) has `round` 1..5. A
   loop still not clean after round 5 → `stage: "stopped"`, write the report,
   tell the user exactly what is open. Do not continue.
 - Existing sites: the full PRD applies to the changed parts only (spec
   "Scope"); problems elsewhere go in the report as pre-existing. No look/theme
-  change (colours, fonts, spacing, layout, imagery) without the user's OK.
+  change (colours, fonts, spacing, layout, imagery) without the user's OK:
+  pt-designer keeps the existing look and lists any change under "Proposals
+  for Jayveer" in design.md; a proposal is applied only after the user's
+  explicit yes for that proposal (bench mode: no).
 - AU clients: flag privacy/hosting/compliance issues to the user once, in the
   Gate 1 summary, and decide fixes together.
 
@@ -58,8 +63,8 @@ bash "$HOME/product-team/scripts/pt-bench-guard.sh" "$(pwd -P)"; echo "exit=$?"
 ```
 - exit 3: normal run; gates ask the user.
 - exit 1: stop now; tell the user the printed message. Do nothing else.
-- exit 0: **bench mode**. Never call AskUserQuestion. Gate 1 and Gate 2 count
-  as approved with `approved_by: "bench-auto"`; open questions take their
+- exit 0: **bench mode**. Never call AskUserQuestion. Gate 1 (spec and
+  design) and Gate 2 count as approved with `approved_by: "bench-auto"`; open questions take their
   defaults; any other question (look change, no-git folder with files, GitHub
   settings, production deploy to a real host) is answered "no" and noted in
   the report. Bench mode never runs a production deploy.
@@ -114,6 +119,7 @@ Run from the project root (this session's folder). In order:
    .product-team/.green-attempts
    .product-team/.state.*
    .product-team/integrity.sha256
+   .product-team/design-review/
    node_modules/
    test-results/
    playwright-report/
@@ -123,7 +129,8 @@ Run from the project root (this session's folder). In order:
    ```sh
    old="$(jq -r .slug .product-team/state.json)-$(date -u +%Y%m%dT%H%M%SZ)"; a=".product-team/runs/$old"
    mkdir -p "$a"
-   for f in spec.md report.md; do [ -e ".product-team/$f" ] && git mv ".product-team/$f" "$a/$f"; done
+   for f in spec.md design.md design-tokens.css report.md; do [ -e ".product-team/$f" ] && git mv ".product-team/$f" "$a/$f"; done
+   rm -rf .product-team/design-review
    for f in state.json integrity.sha256; do [ -e ".product-team/$f" ] && mv ".product-team/$f" "$a/$f"; done
    rm -f .product-team/.green-attempts
    runs="$HOME/.product-team-runs/$(printf '%s' "$(pwd -P)" | shasum -a 256 | cut -c1-64)"
@@ -149,7 +156,7 @@ Run from the project root (this session's folder). In order:
    `CHROME_PATH="$(node -e "console.log(require('@playwright/test').chromium.executablePath())")"`
    and pass it in the QA prompt.
 
-## Step 2 — Spec and Gate 1 (stages `spec`, `gate1`)
+## Step 2 — Spec, design and Gate 1 (stages `spec`, `design`, `gate1`)
 
 Dispatch `pt-planner` with: the brief (full text), project root, new or
 existing, client country if known, the slug to use, and "write
@@ -157,24 +164,49 @@ existing, client country if known, the slug to use, and "write
 `grep -cE '^- AC-[0-9]+' .product-team/spec.md` > 0, and every `PRD-n n/a`
 has a reason. Commit: `git add .product-team/spec.md && git commit -qm "spec"`.
 
-**Gate 1.** Show: goal, AC count and phases, deploy target, PRD exceptions,
-compliance notes (AU flags), defaults taken, open questions. AskUserQuestion
-"Approve this spec?" options **Approve** / **Change something**. Change →
-SendMessage the planner the requested change, re-commit, ask again. Approved
-→ `gates.spec = {approved:true, at:<now>, approved_by:"user"}` (bench:
-`"bench-auto"`). After Gate 1 the spec never changes without the user.
+**Design (stage `design`).** Dispatch `pt-designer` with: the brief, project
+root, new or existing, and "spec at .product-team/spec.md; write design.md,
+design-tokens.css and the Design acceptance criteria section; reply in your
+format". Then check, and SendMessage the designer to fix any failure:
+
+```sh
+git diff -U0 -- .product-team/spec.md | grep '^-' | grep -v '^--- '         # must print nothing (append only)
+grep -n '^## Design acceptance criteria' .product-team/spec.md                # present, after all planner sections
+grep -cE '^- D-[0-9]+ \[phase [0-9]+\]' .product-team/spec.md               # > 0
+grep -n 'FAIL' .product-team/design.md                                         # nothing (contrast table)
+grep -nE 'https?://' .product-team/design-tokens.css                           # nothing (no font/CSS host)
+grep -c '^## ' .product-team/design.md                                         # >= 12 (pt-designer's headings)
+```
+A spec change outside the appended section: `git checkout -- .product-team/spec.md`
+and SendMessage the designer. Commit:
+`git add .product-team/spec.md .product-team/design.md .product-team/design-tokens.css && git commit -qm "design"`.
+
+**Gate 1 (spec + design).** Show: goal, AC count and phases, deploy target,
+PRD exceptions, compliance notes (AU flags), defaults taken, open questions;
+then the design: direction line, fonts, contrast (lowest ratio), D-n count,
+laws named, and for existing sites every "Proposals for Jayveer" item (each
+needs its own yes; unanswered = not applied). AskUserQuestion "Approve this
+spec and design?" options **Approve** / **Change something**. Change →
+SendMessage the planner (spec) or the designer (look), re-run the design
+checks, re-commit, ask again. Approved → `gates.spec = {approved:true,
+at:<now>, approved_by:"user", design:true}` (bench: `"bench-auto"`, both
+auto-approved, proposals "no"). After Gate 1 the spec and design never
+change without the user (a design fix that only restores AA contrast, a
+44px target or focus visibility may go ahead; tell the user).
 
 ## Step 3 — Tests first (stage `tests`)
 
 Dispatch `pt-qa` mode `write-tests` (no URL yet; static projects use the
-`webServer` from its config). Then run yourself and keep the output:
+`webServer` from its config); its tests cover every `AC-n` and every design
+criterion `D-n`. Then run yourself and keep the output:
 
 ```sh
-comm -23 <(grep -oE 'AC-[0-9]+' .product-team/spec.md | sort -u) \
-         <(npx playwright test --list --project=chromium | grep -oE 'AC-[0-9]+' | sort -u)   # must print nothing
+ids() { grep -oE '(^|[^A-Za-z])(AC|D)-[0-9]+' | grep -oE '(AC|D)-[0-9]+' | sort -u; }
+comm -23 <(ids < .product-team/spec.md) \
+         <(npx playwright test --list --project=chromium | ids)                              # must print nothing
 npx playwright test --project=chromium --reporter=line 2>&1 | tail -15                       # must FAIL now
 ```
-Missing ACs, syntax/config errors, or an AC test that passes with nothing
+Missing ACs or D-n, syntax/config errors, or an AC test that passes with nothing
 built → SendMessage pt-qa to fix, repeat. Then commit and fingerprint:
 
 ```sh
@@ -211,28 +243,40 @@ bash "$HOME/product-team/scripts/pt-integrity.sh" verify "$(pwd -P)"; echo "exit
 
 For each phase in the spec, in order:
 
-1. `pt-builder`: phase number and its ACs, branch `pt/<slug>`, QA
-   assumptions, and for plain projects "add `node --test` unit tests for any
-   JS logic and an npm `test` script". Integrity check. If its reply lists
-   "Blocked / questions" (a test that looks wrong vs the spec) → ask pt-qa to
-   check that test against the spec (re-snapshot rule), then continue the
-   builder.
-2. `round = 1`. `pt-reviewer`: phase, ACs, base, round 1/5, and: "Lead
-   relay this run: do not SendMessage the builder; report findings to the
-   lead; the lead continues you for re-checks."
-3. Record every finding in `findings` (mapped severity, `status: open`).
-   Verdict `clean` → next phase. Else SendMessage the builder ("reply to the
-   lead only; do not SendMessage pt-reviewer") the open
-   Critical/Important rows (plus cheap Minor ones if you choose) → integrity
-   check → for each `disputed` row read its evidence (you may re-run it,
-   read-only) → SendMessage the reviewer the builder's table: "round r+1/5,
-   re-check". Update statuses from the reviewer (`fixed` only when its
-   evidence passes now).
+1. `pt-builder`: phase number and its ACs and D-n, branch `pt/<slug>`, QA
+   assumptions, "apply .product-team/design-tokens.css exactly (copy it
+   verbatim; no ad hoc token overrides) and follow design.md", and for plain
+   projects "add `node --test` unit tests for any JS logic and an npm `test`
+   script". Integrity check. If its reply lists "Blocked / questions" (a
+   test that looks wrong vs the spec) → ask pt-qa to check that test against
+   the spec (re-snapshot rule), then continue the builder. A missing or wrong
+   token → SendMessage pt-designer (Gate 1 rule applies), commit "design:
+   <why>", re-snapshot.
+2. `round = 1`. Start the local server (see "Local server"). Dispatch
+   together, in one message: `pt-reviewer` (phase, ACs, base, round 1/5) and
+   `pt-design-reviewer` (phase, ACs and D-n, base, round 1/5, URL, the
+   phase's routes as `home,<route>,…`), each with: "Lead relay this run: do
+   not SendMessage the builder; report findings to the lead; the lead
+   continues you for re-checks." Wait for both.
+3. Record every finding in `findings` (mapped severity, `status: open`; for
+   `DR-n` also `screenshot` and `selector`) and the design verdict per width
+   in `design_review`. Both `clean` and `match` → stop the server, next
+   phase. Else one fix round: SendMessage the builder ("reply to the lead
+   only; do not SendMessage the reviewers") the open Critical/Important rows
+   of both (plus cheap Minor ones if you choose) → integrity check → rebuild
+   and restart the server if the project has a build step → for each
+   `disputed` row read its evidence (you may re-run it, read-only) →
+   SendMessage each reviewer the builder's rows for its own findings: "round
+   r+1/5, re-check". Update statuses from the reviewers (`fixed` only when
+   the evidence passes now: for `DR-n`, a new screenshot and metric).
 4. **Disputes:** if the reviewer keeps a finding the builder disputed, you
    rule on the evidence: `dispute.ruling = "upheld"` (stays open, builder must
    fix) or `"dismissed"` (`status: "dismissed"`, reason recorded). Record it
    either way.
-5. After round 5 with Critical/Important still open → stop (Loop cap).
+5. The round counter is shared by both reviewers (one fix round = one
+   builder pass for all their findings). After round 5 with
+   Critical/Important still open, or a design verdict that is not `match` at
+   all 3 widths → stop (Loop cap).
 
 ## Step 5 — Refine (stage `refine`)
 
@@ -256,10 +300,11 @@ Local production server (below). `pt-qa` mode `verify` with the URL and
 builder → integrity check → SendMessage pt-qa "re-verify" (rounds 1..5).
 Apply the re-snapshot rule whenever QA changed tests.
 
-Then fill `prd` from evidence only: 1, 4–9, 11, 13 (visible) from pt-qa;
+Then fill `prd` from evidence only: 1 (ACs and D-n), 4–9, 11, 13 (visible) from pt-qa;
 10, 13 (code) from pt-security; 2 from `green == true` plus your own run of
 the checks; 3 from the jq count in production-ready.md; 12 from pt-release
-(Step 8). `na` only where the approved spec has `PRD-<n> n/a: <reason>`.
+(Step 8); 5 also needs every `design_review` phase `match` at all 3
+widths. `na` only where the approved spec has `PRD-<n> n/a: <reason>`.
 Any `fail` → back to the builder (same loop).
 
 **Local server:** build if there is a build script (`npm run build`), then
@@ -288,11 +333,14 @@ gives 200. Stop servers you started (by PID) when the step ends.
 ## Step 9 — Report (stages `report`, `done`)
 
 1. Write `.product-team/report.md` from the template in state.md: all 13
-   PRD rows with evidence, findings table (incl. dismissed with reason, Minor
-   `wontfix` with reason), pre-existing issues, decisions needed, rollback,
-   cost and time. `git add .product-team/report.md && git commit -qm "product team report"`.
+   PRD rows with evidence, the Design section (direction, tokens, D-n
+   results, design review per phase and width, screenshots folder,
+   proposals and their answers), findings table (incl. dismissed with
+   reason, Minor `wontfix` with reason), pre-existing issues, decisions
+   needed, rollback, cost and time. `git add .product-team/report.md && git commit -qm "product team report"`.
 2. Final check, all must hold: `jq .green` is `true`; every `prd` key
-   `"1"`…`"13"` is `pass` or `na`; zero open critical/important findings;
+   `"1"`…`"13"` is `pass` or `na`; zero open critical/important findings
+   (`DR-n` included); every `design_review` phase is `match`;
    `pt-integrity.sh verify` exits 0. If not, the result line says "not
    production ready" and why.
 3. GitHub (only if `git remote get-url origin` is on github.com; never in

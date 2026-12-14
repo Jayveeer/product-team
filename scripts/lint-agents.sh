@@ -89,11 +89,42 @@ fm_hooks() {
     }'
 }
 
-# 0 if a hook matcher (regex) applies to the Bash tool.
-matcher_has_bash() {
-  case "$1" in "" | "*") return 0 ;; esac
-  printf '%s' "Bash" | grep -qE "^($1)\$"
+# 0 if a hook matcher (regex) applies to the tool.
+matcher_has() { # tool matcher
+  case "$2" in "" | "*") return 0 ;; esac
+  printf '%s' "$1" | grep -qE "^($2)\$"
 }
+matcher_has_bash() { matcher_has Bash "$1"; }
+
+# allow_only_globs <hooks> <tool>...: the PT_ALLOW_ONLY globs (one per line) of
+# the first PreToolUse protect-paths.sh hook whose matcher covers every tool.
+# Exit 1 if there is no such hook.
+allow_only_globs() {
+  local hooks="$1" ev m c v t ok
+  shift
+  while IFS="$(printf '\t')" read -r ev m c; do
+    [ "$ev" = PreToolUse ] || continue
+    case "$c" in *hooks/protect-paths.sh*) ;; *) continue ;; esac
+    case "$c" in *PT_ALLOW_ONLY=*) ;; *) continue ;; esac
+    ok=1
+    for t in "$@"; do matcher_has "$t" "$m" || ok=0; done
+    [ "$ok" = 1 ] || continue
+    v="${c#*PT_ALLOW_ONLY=}"
+    case "$v" in
+      \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+      \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+      *) v="${v%%[[:space:]]*}" ;;
+    esac
+    printf '%s\n' "$v" | tr ':' '\n' | grep -v '^$'
+    return 0
+  done <<EOF
+$hooks
+EOF
+  return 1
+}
+
+# globs_outside <globs> <allowed-ERE>: globs not matching the ERE, one per line.
+globs_outside() { printf '%s\n' "$1" | grep -vE "$2" | grep -v '^$'; }
 
 # has_hook <hooks> <event-regex> <command-substring> [required-substring...]:
 # 0 if one hook command for a matching event contains all the substrings.
@@ -167,7 +198,7 @@ EOF
   [ "$gd" = 1 ] || bad "$label" "no guard-deploy.sh PreToolUse hook covering Bash"
 
   case "$name" in
-    pt-reviewer | pt-security | pt-release)
+    pt-reviewer | pt-design-reviewer | pt-security | pt-release)
       for t in Edit Write MultiEdit NotebookEdit; do
         if [ -n "$tools" ] || fm_has "$fm" tools; then
           printf '%s\n' "$tools" | grep -qxE "$t|\*" && bad "$label" "$name must not have $t in tools"
@@ -188,6 +219,26 @@ EOF
     pt-qa)
       has_hook "$hooks" PreToolUse hooks/protect-paths.sh PT_ALLOW_ONLY= PT_DENY_READ= \
         || bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY and PT_DENY_READ" ;;
+    pt-designer)
+      if globs="$(allow_only_globs "$hooks" Write Edit Bash)"; then
+        while IFS= read -r g; do
+          [ -n "$g" ] && bad "$label" "$name PT_ALLOW_ONLY glob '$g' is not design.md, design-tokens.css or spec.md in .product-team/"
+        done <<EOF
+$(globs_outside "$globs" '^\.product-team/(design\.md|design-tokens\.css|spec\.md)$')
+EOF
+      else
+        bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY on a matcher covering Write, Edit and Bash"
+      fi ;;
+    pt-design-reviewer)
+      if globs="$(allow_only_globs "$hooks" Bash)"; then
+        while IFS= read -r g; do
+          [ -n "$g" ] && bad "$label" "$name PT_ALLOW_ONLY glob '$g' is outside .product-team/design-review/"
+        done <<EOF
+$(globs_outside "$globs" '^\.product-team/design-review/')
+EOF
+      else
+        bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY covering Bash"
+      fi ;;
   esac
 
   # Referenced hook scripts must exist.

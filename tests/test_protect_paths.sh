@@ -360,6 +360,49 @@ expect_bash 2 "cd \"$proj\" && echo x > \"$proj/tests/e2e/a.spec.ts\""
 env_probe 0 "allow-only qa: cd root && node scratch in /tmp" "$(bash_json "cd \"$proj\" && node /tmp/pt-x.cjs > /tmp/pt-out.txt")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
 env_probe 2 "allow-only qa: cd root && write src blocked" "$(bash_json "cd \"$proj\" && echo x > src/a.js")" "PT_ALLOW_ONLY=tests/e2e/**:playwright.config.*"
 
+echo "design team: allow-only globs read from the real agent files"
+# agent_allow <agent>: the PT_ALLOW_ONLY value in agents/<agent>.md (first one).
+agent_allow() { sed -n "s/.*PT_ALLOW_ONLY='\([^']*\)'.*/\1/p" "$here/../agents/$1.md" 2>/dev/null | head -n 1; }
+DESIGNER_ALLOW="$(agent_allow pt-designer)"
+DREV_ALLOW="$(agent_allow pt-design-reviewer)"
+assert_eq yes "$([ -n "$DESIGNER_ALLOW" ] && echo yes)" "pt-designer sets a PT_ALLOW_ONLY list"
+assert_eq yes "$([ -n "$DREV_ALLOW" ] && echo yes)" "pt-design-reviewer sets a PT_ALLOW_ONLY list"
+dz() { env_probe "$1" "designer: $2" "$3" "PT_ALLOW_ONLY=$DESIGNER_ALLOW"; }
+dz 0 "Write .product-team/design.md allowed" "$(fj Write .product-team/design.md)"
+dz 0 "Write .product-team/design-tokens.css allowed" "$(fj Write .product-team/design-tokens.css)"
+dz 0 "Edit .product-team/spec.md allowed (design AC section)" "$(fj Edit .product-team/spec.md)"
+dz 0 "Write abs design.md allowed" "$(fj Write "$proj/.product-team/design.md")"
+for f in src/index.html index.html styles.css src/styles/tokens.css app/globals.css .product-team/state.json \
+  .product-team/checks.sh .product-team/design-review/x.png tests/e2e/design.spec.ts playwright.config.ts package.json; do
+  dz 2 "Write $f blocked" "$(fj Write "$f")"
+done
+dz 2 "Edit app code blocked" "$(fj Edit src/app.js)"
+contrast="$(awk '/^python3 -c/{f=1} f{print} /^'"'"' "#/{exit}' "$here/../agents/pt-designer.md")"
+assert_eq yes "$([ -n "$contrast" ] && echo yes)" "designer prompt has the contrast snippet"
+dz 0 "bash: the prompt's contrast snippet allowed" "$(bash_json "$contrast")"
+for c in "python3 -c \"print(round(1.05/0.1344, 2))\"" \
+  "node /tmp/pt-contrast.cjs" "cat .product-team/spec.md" "ls src" "printf x > .product-team/design.md"; do
+  dz 0 "bash [$c] allowed" "$(bash_json "$c")"
+done
+for c in "echo x > styles.css" "echo ':root{}' > src/tokens.css" "sed -i '' s/a/b/ src/app.js" "cp /tmp/t.css src/tokens.css" \
+  "echo x > .product-team/state.json"; do
+  dz 2 "bash [$c] blocked" "$(bash_json "$c")"
+done
+dr() { env_probe "$1" "design-reviewer: $2" "$3" "PT_ALLOW_ONLY=$DREV_ALLOW"; }
+for c in "mkdir -p .product-team/design-review" \
+  "npx playwright screenshot --browser=webkit --viewport-size=375,812 http://localhost:4173/ .product-team/design-review/home-webkit-375.png" \
+  "node \"\$HOME/product-team/scripts/pt-design-shots.cjs\" --base \"\$URL\" --out .product-team/design-review/phase-1-round-2 --pages home,book --engines webkit,chromium,firefox --widths 375,768,1440" \
+  "NODE_PATH=\"\$PWD/node_modules\" node /tmp/pt-shots.cjs" "rm -f .product-team/design-review/*.png" \
+  "node /tmp/pt-shots.cjs > .product-team/design-review/log.txt" "git diff main...HEAD" "npx playwright test --project=webkit" \
+  "cat .product-team/design.md" "node /tmp/pt-contrast.cjs > /tmp/c.txt"; do
+  dr 0 "bash [$c] allowed" "$(bash_json "$c")"
+done
+for c in "echo x > src/a.css" "echo x > .product-team/design.md" "echo x > .product-team/design-tokens.css" \
+  "sed -i '' s/a/b/ src/app.js" "rm -rf .product-team" "cp /tmp/x.png tests/e2e/x.png" "git checkout main" \
+  "npx playwright test -u"; do
+  dr 2 "bash [$c] blocked" "$(bash_json "$c")"
+done
+
 echo "bad input fails closed"
 run_hook "not json"
 assert_eq 2 "$RC" "unparseable input blocked"

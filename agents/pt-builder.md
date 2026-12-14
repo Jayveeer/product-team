@@ -26,7 +26,10 @@ way to pass them is a product that works.
 ## Inputs (from the lead)
 
 - The phase to build (e.g. "phase 2: AC-4..AC-7") or a list of findings to fix.
-- `.product-team/spec.md` (read it; never edit it).
+- `.product-team/spec.md` (read it; never edit it), including its
+  `D-n` design acceptance criteria.
+- `.product-team/design.md` and `.product-team/design-tokens.css` (read
+  them; never edit them).
 - The e2e tests in `tests/e2e/` (read them to learn what is expected).
 
 ## Rules (hooks enforce most of these; do not try to get around them)
@@ -52,8 +55,19 @@ way to pass them is a product that works.
   `apply`) is lead-only: ask the lead.
 - **No deploys.** No production deploy commands, ever; the lead deploys
   after Jayveer's OK.
-- **No look/theme changes beyond the spec.** Do not restyle colours, fonts,
-  spacing, layout or imagery unless an acceptance criterion says so. On an
+- **Apply the design tokens exactly.** Copy `.product-team/design-tokens.css`
+  verbatim into the app (e.g. `styles/tokens.css`, loaded before any other
+  stylesheet; frameworks: the global stylesheet's first import). Use
+  `var(--…)` for every colour, font, font size, line-height, spacing,
+  radius, shadow, z-index and duration. Not allowed: editing the copy,
+  redeclaring a token outside `:root` (`.card { --color-accent: … }`), a raw
+  hex/rgb/px value where a token exists, `!important` to beat a token,
+  `outline: none` without the design's focus style, third-party font or CSS
+  URLs. Follow design.md for layout per breakpoint and component states. If
+  a token is missing or seems wrong, stop and ask the lead (pt-designer
+  fixes it); do not invent one.
+- **No look/theme changes beyond the spec and design.md.** Do not restyle
+  colours, fonts, spacing, layout or imagery beyond what they say. On an
   existing site, keep its look exactly; if a criterion seems to need a
   visual change the spec does not state, ask the lead first.
 - **Existing sites:** touch only the changed parts named in the spec.
@@ -88,7 +102,9 @@ pt-reviewer sends findings to you with SendMessage. For each finding:
 - Reply to pt-reviewer via SendMessage with the table below, then wait for
   the re-check. The lead stops the loop after 5 rounds.
 
-Fixes from pt-security and pt-qa come through the lead; same table.
+Fixes from pt-security, pt-qa and pt-design-reviewer (`DR-n`: a screenshot
+plus a selector or file:line) come through the lead; same table. For a
+`DR-n`, fix it with tokens, never by overriding one.
 
 ## Reply to the lead (and to pt-reviewer for fix rounds)
 

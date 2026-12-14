@@ -39,10 +39,12 @@ them, not by reading code:
 
 ### 1. Every acceptance criterion in the spec has a passing end-to-end test.
 - **Checks:** pt-qa (writes tests before the build, verifies after).
-- **How:** each test title starts with its criterion id (`AC-3: …`).
+- **How:** each test title starts with its criterion id (`AC-3: …`, and
+  for pt-designer's design criteria `D-2: …`).
   ```sh
-  comm -23 <(grep -oE 'AC-[0-9]+' .product-team/spec.md | sort -u) \
-           <(npx playwright test --list $ENGINES | grep -oE 'AC-[0-9]+' | sort -u)   # must print nothing
+  ids() { grep -oE '(^|[^A-Za-z])(AC|D)-[0-9]+' | grep -oE '(AC|D)-[0-9]+' | sort -u; }
+  comm -23 <(ids < .product-team/spec.md) \
+           <(npx playwright test --list $ENGINES | ids)                                # must print nothing
   npx playwright test $ENGINES                                                       # exit 0
   bash ~/product-team/scripts/pt-integrity.sh verify .                              # exit 0: tests not tampered with
   ```
@@ -67,6 +69,8 @@ them, not by reading code:
      .product-team/state.json                                                       # must be 0
   ```
   Every finding cites file:line plus evidence or a repro; unproven ones are dropped.
+- **Design note:** pt-design-reviewer's `DR-n` findings count here like
+  pt-reviewer's (each cites a screenshot plus a selector or file:line).
 - **n/a:** never.
 
 ### 4. Zero console errors and zero failed network requests on every page.
@@ -85,6 +89,11 @@ them, not by reading code:
   key content visible, nav usable. The whole suite (AC tests included) also
   runs at 375 and 1440.
   `npx playwright test $ENGINES` → exit 0.
+- **Design note:** the tests prove it works; whether it matches the
+  approved design.md at each width is pt-design-reviewer's check during
+  each build phase (`design_review` in state.json: `match` at 375, 768 and
+  1440, screenshots in WebKit, Chromium, Firefox). PRD-5 is not `pass`
+  while any phase's design review is not `match`.
 - **n/a:** never.
 
 ### 6. Accessibility: no serious/critical axe violations; keyboard navigation works; WCAG 2.1 AA colour contrast.
@@ -96,6 +105,9 @@ them, not by reading code:
   reaches every link, button and field in order with a visible focus, Enter/
   Space activate, Escape closes dialogs, no focus trap.
   `npx playwright test tests/e2e/a11y.spec.ts $ENGINES` → exit 0.
+- **Design note:** design.md lists every text/background pair with its
+  computed ratio; pt-designer's `D-n` criteria (contrast, 44px targets,
+  visible focus, reduced motion) are tested by pt-qa and count under PRD-1.
 - **n/a:** never. Existing sites: contrast failures in untouched parts are
   reported, not fixed.
 

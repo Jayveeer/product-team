@@ -20,7 +20,8 @@
 #
 # Files the hooks and lead legitimately rewrite during a run are not
 # fingerprinted: .product-team/{state.json,.green-attempts,integrity.sha256,
-# report.md} and require-green's .product-team/.state.* temp files.
+# report.md}, require-green's .product-team/.state.* temp files and
+# pt-design-reviewer's screenshots in .product-team/design-review/.
 # .git and node_modules are not walked. Snapshot lines are `shasum -a 256`
 # output ("<hash>  <path>"), sorted by path (LC_ALL=C). bash 3.2 / BSD.
 
@@ -66,7 +67,7 @@ protect_regex() {
   printf '%s' "${out:-^\$^}"
 }
 
-EXCLUDE='^\.product-team/(state\.json|\.green-attempts|integrity\.sha256|report\.md|\.state\..*)$'
+EXCLUDE='^\.product-team/((state\.json|\.green-attempts|integrity\.sha256|report\.md|\.state\..*)|design-review/.*)$'
 
 # fingerprint <project-dir>: sorted "<hash>  <path>" lines on stdout.
 fingerprint() {

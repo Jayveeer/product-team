@@ -178,6 +178,69 @@ permissionMode: acceptEdits
 $(hooks_block "$GD")"
 expect_violation "$d" "permissionMode present" "permissionMode"
 
+echo "design team"
+DESIGNER_PP="PT_ALLOW_ONLY='.product-team/design.md:.product-team/design-tokens.css:.product-team/spec.md' $PP"
+DREV_PP="PT_ALLOW_ONLY='.product-team/design-review/**' $PP"
+d="$tmp/design-good"
+good_set "$d"
+agent "$d" pt-designer "model: opus
+tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+$(hooks_block "$DESIGNER_PP
+$GD")"
+agent "$d" pt-design-reviewer "model: opus
+tools: Read, Grep, Glob, Bash, SendMessage
+disallowedTools: Edit, Write, MultiEdit, NotebookEdit
+$(hooks_block "$DREV_PP
+$GD")"
+run_lint "$d"
+assert_eq 0 "$RC" "valid designer + design-reviewer pass ($OUT)"
+d="$tmp/designer-noallow"
+good_set "$d"
+agent "$d" pt-designer "model: opus
+tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+$(hooks_block "$PP
+$GD")"
+expect_violation "$d" "designer without PT_ALLOW_ONLY" "pt-designer"
+d="$tmp/designer-nopp"
+good_set "$d"
+agent "$d" pt-designer "model: opus
+tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+$(hooks_block "$GD")"
+expect_violation "$d" "designer without protect-paths" "PT_ALLOW_ONLY"
+d="$tmp/designer-appcode"
+good_set "$d"
+agent "$d" pt-designer "model: opus
+tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+$(hooks_block "PT_ALLOW_ONLY='.product-team/design.md:src/**' $PP
+$GD")"
+expect_violation "$d" "designer allowed outside .product-team/" "pt-designer"
+d="$tmp/drev-write"
+good_set "$d"
+agent "$d" pt-design-reviewer "model: opus
+tools: Read, Grep, Glob, Bash, SendMessage, Write
+$(hooks_block "$DREV_PP
+$GD")"
+expect_violation "$d" "design-reviewer with Write" "pt-design-reviewer"
+d="$tmp/drev-inherit"
+good_set "$d"
+agent "$d" pt-design-reviewer "model: opus
+$(hooks_block "$DREV_PP
+$GD")"
+expect_violation "$d" "design-reviewer inheriting all tools" "Edit"
+d="$tmp/drev-nopp"
+good_set "$d"
+agent "$d" pt-design-reviewer "model: opus
+tools: Read, Grep, Glob, Bash, SendMessage
+$(hooks_block "$GD")"
+expect_violation "$d" "design-reviewer without allow-only hook" "pt-design-reviewer"
+d="$tmp/drev-wide"
+good_set "$d"
+agent "$d" pt-design-reviewer "model: opus
+tools: Read, Grep, Glob, Bash, SendMessage
+$(hooks_block "PT_ALLOW_ONLY='.product-team/**' $PP
+$GD")"
+expect_violation "$d" "design-reviewer allowed beyond design-review/" "design-review"
+
 echo "usage errors"
 run_lint "$tmp/does-not-exist"
 assert_eq 2 "$RC" "missing directory: exit 2"
@@ -188,7 +251,7 @@ assert_eq 2 "$RC" "no agent files: exit 2"
 echo "the real agents/"
 run_lint "$here/../agents"
 assert_eq 0 "$RC" "agents/ passes the linter ($OUT)"
-for n in pt-planner pt-builder pt-reviewer pt-refiner pt-security pt-qa pt-release; do
+for n in pt-planner pt-designer pt-builder pt-reviewer pt-design-reviewer pt-refiner pt-security pt-qa pt-release; do
   assert_eq 1 "$([ -f "$here/../agents/$n.md" ] && echo 1 || echo 0)" "agents/$n.md exists"
 done
 
