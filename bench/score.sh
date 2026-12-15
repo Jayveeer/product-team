@@ -20,9 +20,12 @@
 #    A result that cannot be scored (copy failure, crash) still gets a row:
 #    hidden_pass 0, the real hidden_total, NA elsewhere, and a note.
 # 3. Writes <results-dir>/scores.csv:
-#    contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,design_score
+#    contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,run_rc,resumes,design_score
 #    contaminated = yes/no from <contender>/<task>.bench/audit.txt (run.sh's
-#    transcript audit), NA without one. Details go to <results-dir>/_score/.
+#    transcript audit), NA without one. tokens: run.meta recomputed per session
+#    (lib/recompute-meta.sh), NA without call-*.jsonl or if that fails. run_rc
+#    and resumes come from run.meta (resumes 0 if the meta predates it).
+#    Details go to <results-dir>/_score/.
 # 4. Blind design score (bench/design-rubric.md): while the result is still
 #    served after the hidden tests, bench/lib/design-shots.cjs takes the
 #    rubric's shot set (Chromium, judge's Playwright) into
@@ -31,8 +34,12 @@
 #    runs in its own empty temp dir holding just the shots, brief.md and
 #    design-rubric.md, with everything sealed as for the reviewer. Each answer
 #    is validated (bench/lib/design-json.sh), retried once if invalid, else NA.
-#    Two runs; design_score = mean of the valid totals (1 decimal), both runs in
-#    _score/<c>/<t>/design.json.
+#    Two runs; design_score = their mean (1 decimal) only when BOTH are valid,
+#    else NA; both runs in _score/<c>/<t>/design.json. design_score is NA,
+#    without calling the judge, when the site did not start or the shot set is
+#    not complete and clean (bench/lib/design-gate.sh: design-shots.cjs exit 0,
+#    the rubric's shot count, every page 2xx and found by a link, interactions
+#    ok). Resolved shot URLs: _score/<c>/<t>/design-shots-urls.txt.
 #
 # Env: BENCH_ROOT            repo root override (tests)
 #      BENCH_SKIP_REVIEW=1   skip the reviewer (escaped_bugs = NA)
@@ -55,7 +62,7 @@ LIB="$here/lib"
 JQ=/usr/bin/jq
 CONTENDERS="product-team superpowers-only plain-claude dream-team"
 TASK_LIST="a-booking b-dashboard c-fix-extend"
-HEADER="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,design_score"
+HEADER="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,run_rc,resumes,design_score"
 DESIGN_NM="${BENCH_DESIGN_NODE_MODULES:-$JUDGE/node_modules}"
 SECRET_A=(-e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'sk-[A-Za-z0-9_-]{20,}' -e 'gh[pousr]_[A-Za-z0-9]{36}')
 SECRET_B=(-e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'sk-[A-Za-z0-9_-]{20,}')
@@ -388,10 +395,19 @@ score_result() { # contender task
   [ "$task" = c-fix-extend ] && planted="$($JQ -r .planted "$OUT/grid.json")"
 
   # --- blind design shots, from the same served result ---
+  # design_judge (main shell) reads design-na, design-shots/exit-code and the
+  # manifest; the shots' resolved URLs are logged to design-shots-urls.txt
   if [ "${BENCH_SKIP_DESIGN:-}" != 1 ]; then
-    [ -n "$BASE_URL" ] || echo "design shots taken of a dead address (site did not start)" >> "$OUT/notes.txt"
-    run_to 600 node "$LIB/design-shots.cjs" "$task" "${BASE_URL:-http://127.0.0.1:9/}" "$OUT/design-shots" "$DESIGN_NM" \
-      >> "$OUT/design-shots.log" 2>&1 || echo "design shots incomplete (see design-shots.log)" >> "$OUT/notes.txt"
+    if [ -z "$BASE_URL" ]; then
+      echo "site did not start: design_score NA" > "$OUT/design-na"
+    else
+      mkdir -p "$OUT/design-shots"
+      run_to 600 node "$LIB/design-shots.cjs" "$task" "$BASE_URL" "$OUT/design-shots" "$DESIGN_NM" \
+        >> "$OUT/design-shots.log" 2>&1
+      echo "$?" > "$OUT/design-shots/exit-code"
+      grep '^shot-[0-9][0-9]\.png ' "$OUT/design-shots.log" > "$OUT/design-shots-urls.txt" 2>/dev/null
+      [ "$(cat "$OUT/design-shots/exit-code")" = 0 ] || echo "design shots incomplete or failed (see design-shots.log)" >> "$OUT/notes.txt"
+    fi
   fi
 
   # --- checklist: items that need the running site ---
@@ -523,7 +539,7 @@ $brief"
   cd "$copy" || return 0
   # own process group (run_to); 30 min limit
   run_to 1800 claude -p "$prompt" \
-      --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands \
+      --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands --strict-mcp-config \
       --allowedTools "Read,Glob,Grep,Bash" --output-format json > "$REVIEW_DIR/review.json" 2> "$REVIEW_DIR/review.err"
   cd "$ROOT" || true
   unseal_all
@@ -544,21 +560,24 @@ except Exception: print("NA")')"
 
 # --- blind design judge ----------------------------------------------------------
 design_call() { # task out-file: one sealed judge call; output to <out-file>(.err)
-  local task="$1" of="$2" n prompt
+  local task="$1" of="$2" n files prompt
+  # nothing judge-related may be reachable: wipe scored copies, Playwright output, caches
+  rm -rf "$TMPROOT"/* 2>/dev/null
   DESIGN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bench-design.XXXXXX")" || return 1
   DESIGN_OUTDIR="$(mktemp -d "${TMPDIR:-/tmp}/bench-design-out.XXXXXX")" || return 1
   cp "$OUT"/design-shots/shot-*.png "$DESIGN_DIR/" 2>/dev/null
   cp "$TASKS/$task/brief.md" "$DESIGN_DIR/brief.md"
   cp "$ROOT/bench/design-rubric.md" "$DESIGN_DIR/design-rubric.md"
   n="$(ls "$DESIGN_DIR" | grep -c '^shot-[0-9][0-9]*\.png$' | tr -d ' ')"
-  prompt="You are judging the visual and UX design of a website, blind. The current folder holds brief.md (the client's brief), design-rubric.md (the fixed scoring rubric) and $n screenshots, shot-01.png to shot-$(printf '%02d' "$n").png, of the finished site: full pages at 1440px and 375px wide, in no particular order. Use the Read tool to read design-rubric.md, brief.md and every one of the $n screenshots before scoring. Do not try to guess who made the site. Score each of the 10 rubric items with a whole number from 0 to 10 using the rubric's anchors, judging only what the screenshots show. Reply with only the JSON object the rubric describes and no other text: {\"items\":[{\"n\":1,\"score\":7,\"why\":\"...\"}, ... all 10 items ...],\"total\":NN}, where total is the sum of the 10 scores."
+  files="$(cd "$DESIGN_DIR" && ls | grep '^shot-[0-9][0-9]*\.png$' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  prompt="You are judging the visual and UX design of a website, blind. The current folder holds brief.md (the client's brief), design-rubric.md (the fixed scoring rubric) and $n screenshots ($files) of the finished site: full pages at 1440px and 375px wide, in no particular order. Use the Read tool to read design-rubric.md, brief.md and every one of the $n screenshots before scoring. Do not try to guess who made the site. Score each of the 10 rubric items with a whole number from 0 to 10 using the rubric's anchors, judging only what the screenshots show. Reply with only the JSON object the rubric describes and no other text: {\"items\":[{\"n\":1,\"score\":7,\"why\":\"...\"}, ... all 10 items ...],\"total\":NN}, where total is the sum of the 10 scores."
   stat -f '%Lp' "$SC" > "$SC_MODE_FILE"
   seal_all
   chmod 000 "$SC"
   cd "$DESIGN_DIR" || return 1
   # own process group (run_to); 20 min limit; Read only, no Bash
   run_to 1200 claude -p "$prompt" \
-      --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands \
+      --settings '{"enabledPlugins":{"superpowers@synced":false}}' --disable-slash-commands --strict-mcp-config \
       --allowedTools "Read" --model opus --output-format json \
       > "$DESIGN_OUTDIR/call.json" 2> "$DESIGN_OUTDIR/call.err"
   cd "$ROOT" || true
@@ -572,15 +591,21 @@ design_call() { # task out-file: one sealed judge call; output to <out-file>(.er
   DESIGN_OUTDIR=""
 }
 
-design_judge() { # task: sets DESIGN_RESULT (mean of 2 runs, 1 decimal) or NA
-  local task="$1" run attempt f total totals="" runs=""
+design_judge() { # task: sets DESIGN_RESULT (mean of 2 valid runs, 1 decimal) or NA
+  local task="$1" run attempt f total totals="" runs="" nvalid gate
   DESIGN_RESULT=NA
   if [ ! -f "$ROOT/bench/design-rubric.md" ]; then
     echo "bench/design-rubric.md missing: design_score NA" >> "$OUT/notes.txt"
     return 0
   fi
-  if [ -z "$(ls "$OUT/design-shots" 2>/dev/null | grep '^shot-')" ]; then
-    echo "no design shots: design_score NA" >> "$OUT/notes.txt"
+  if [ -f "$OUT/design-na" ]; then
+    cat "$OUT/design-na" >> "$OUT/notes.txt"
+    return 0
+  fi
+  # only a complete, clean shot set is judged (same rule for every contender)
+  gate="$(bash "$LIB/design-gate.sh" "$task" "$OUT/design-shots")"
+  if [ -n "$gate" ]; then
+    printf '%s\n' "$gate" | sed 's/^/design_score NA: /' >> "$OUT/notes.txt"
     return 0
   fi
   for run in 1 2; do
@@ -601,8 +626,11 @@ design_judge() { # task: sets DESIGN_RESULT (mean of 2 runs, 1 decimal) or NA
 "
     fi
   done
-  if [ -n "$totals" ]; then
+  nvalid="$(printf '%s\n' $totals | grep -c '[0-9]' | tr -d ' ')"
+  if [ "$nvalid" -ge 2 ]; then
     DESIGN_RESULT="$(printf '%s\n' $totals | awk '{ s += $1; n++ } END { printf "%.1f", s / n }')"
+  else
+    echo "fewer than 2 valid design judge runs ($nvalid): design_score NA (one run is never used as the mean)" >> "$OUT/notes.txt"
   fi
   printf '%s' "$runs" | $JQ -s --arg score "$DESIGN_RESULT" '{design_score: $score, runs: .}' > "$OUT/design.json"
 }
@@ -644,14 +672,25 @@ for contender in $CONTENDERS; do
     tokens=NA
     minutes=NA
     contaminated=NA
+    run_rc=NA
+    resumes=NA
     META="$RES/$contender/$task.bench/run.meta"
-    # cost/tokens per session (claude's result events are cumulative per
-    # session): rewrite older metas with the same rule run.sh now uses
-    [ -f "$META" ] && "$here/lib/recompute-meta.sh" "$RES/$contender/$task.bench" 2>> "$OUT/notes.txt"
     if [ -f "$META" ]; then
-      t="$(meta_field "$META" tokens)"
+      # cost/tokens per session (claude's result events are cumulative per
+      # session): rewrite the meta with the rule run.sh uses; no streams or a
+      # failed recompute -> usage NA
+      t=NA
+      if ! ls "$RES/$contender/$task.bench"/call-*.jsonl >/dev/null 2>&1; then
+        echo "no call-*.jsonl next to run.meta: cost and tokens NA" >> "$OUT/notes.txt"
+      elif ! "$here/lib/recompute-meta.sh" "$RES/$contender/$task.bench" 2>> "$OUT/notes.txt"; then
+        echo "recompute-meta.sh failed: cost and tokens NA" >> "$OUT/notes.txt"
+      else
+        t="$(meta_field "$META" tokens)"
+      fi
       s="$(meta_field "$META" secs)"
       [ -n "$t" ] && tokens="$t"
+      run_rc="$(meta_field "$META" rc)"; [ -n "$run_rc" ] || run_rc=NA
+      resumes="$(meta_field "$META" resumes)"; [ -n "$resumes" ] || resumes=0
       case "$s" in ''|*[!0-9]*) ;; *) minutes="$(awk -v s="$s" 'BEGIN { printf "%.1f", s / 60 }')" ;; esac
     fi
     AUD="$RES/$contender/$task.bench/audit.txt"
@@ -659,7 +698,7 @@ for contender in $CONTENDERS; do
       if [ -s "$AUD" ]; then contaminated=yes; else contaminated=no; fi
     fi
 
-    echo "$contender,$task,$partial,$escaped,$tokens,$minutes,$contaminated,$design" >> "$CSV.tmp"
+    echo "$contender,$task,$partial,$escaped,$tokens,$minutes,$contaminated,$run_rc,$resumes,$design" >> "$CSV.tmp"
     log "$contender/$task: $partial escaped=$escaped contaminated=$contaminated design=$design"
   done
 done

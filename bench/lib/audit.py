@@ -66,6 +66,9 @@ def main():
                 hits = [name for name, rx in PATTERNS if rx.search(masked)]
                 for m in run_re.finditer(masked):
                     rel = m.group(1).rstrip(".,;:)")
+                    stem = rel[:-1] if rel.endswith("\u2026") else rel
+                    if (own + "/").startswith(stem):
+                        continue  # own dir or a part of it, cut short in output ("r4/su", "r4/x/a-b…", "")
                     if not (rel == own or rel.startswith(own + "/") or rel.startswith(own + ".bench")):
                         hits.append("other run dir: " + rel[:120])
                 for h in hits:

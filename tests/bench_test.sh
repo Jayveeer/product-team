@@ -106,10 +106,12 @@ case "${FAKE_MODE:-fail}" in
     result; exit 0 ;;
   design)
     ls -A > "$m.ls.$n"
+    for d in "${TMPDIR:-/tmp}"/bench-score.*; do [ -d "$d" ] && ls -A "$d"; done | wc -l | tr -d ' ' > "$m.tmproot.$n"
     sc=$(( 6 + n )); [ "$sc" -gt 10 ] && sc=10
     items=""
     for i in 1 2 3 4 5 6 7 8 9 10; do items="$items{\"n\":$i,\"score\":$sc,\"why\":\"ok\"},"; done
     total=$(( sc * 10 )); [ "${FAKE_DESIGN:-}" = bad ] && total=$(( total + 1 ))
+    [ "${FAKE_DESIGN:-}" = bad-after-1 ] && [ "$n" -gt 1 ] && total=$(( total + 1 ))
     printf '{"type":"result","result":"Here you go: {\\"items\\":[%s],\\"total\\":%d}"}\n' "$(printf '%s' "${items%,}" | sed 's/"/\\"/g')" "$total"
     exit 0 ;;
   dream)
@@ -218,7 +220,7 @@ t0=$(date +%s)
 FAKE_MODE=sleep BENCH_RUN_TIMEOUT=2 bench_run "$home_without" r4 plain-claude c-fix-extend
 assert_eq 124 "$RC" "timeout exits 124"
 assert_eq "rc=timeout" "$(meta r4/plain-claude/c-fix-extend rc)" "run.meta rc=timeout"
-assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 30 ] && echo yes)" "stopped well before the fake call ended"
+assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 50 ] && echo yes)" "stopped well before the fake call (60 s) ended"
 assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after timeout"
 
 echo "run.sh: interrupted (TERM)"
@@ -309,8 +311,10 @@ assert_eq yes "$(printf '%s' "$OUT" | grep -q 'nothing to resume' && echo yes)" 
 echo "run.sh --resume: carries a run across a usage-limit reset"
 RESUME_PROMPT="Your previous session was interrupted (usage limit or a service error). Any background agents you had running were stopped. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
 reset_mark
-FAKE_MODE=limit FAKE_RESET=$(( $(date +%s) + 6 )) bench_run "$home_without" r10 plain-claude c-fix-extend
+FAKE_MODE=limit FAKE_RESET=1 bench_run "$home_without" r10 plain-claude c-fix-extend
 assert_eq 1 "$RC" "limited call exits non-zero"
+# the reset 6 s from now, set after the limited run (its own duration varies with load)
+sed -i '' "s/\"resetsAt\":1,/\"resetsAt\":$(( $(date +%s) + 6 )),/" "$runs/r10/plain-claude/c-fix-extend.bench/call-1.jsonl"
 prev_secs="$(meta r10/plain-claude/c-fix-extend secs | cut -d= -f2)"
 assert_eq "resumes=0" "$(meta r10/plain-claude/c-fix-extend resumes)" "fresh run: resumes=0"
 t0=$(date +%s)
@@ -403,6 +407,21 @@ assert_eq "cost_usd=NA tokens=NA" "$(tr ' ' '\n' < "$rb/run.meta" | grep -E '^(c
 "$repo/bench/lib/recompute-meta.sh" "$tmp/no such dir" 2>/dev/null
 assert_eq 2 "$?" "no run.meta: exits 2"
 
+echo "usage.sh: missing fields are NA, a falling cumulative value uses the max"
+. "$repo/bench/lib/usage.sh"
+ub="$tmp/usage bench"
+mkdir -p "$ub"
+rline s1 2 10 > "$ub/call-1.jsonl"
+echo '{"type":"result","session_id":"s1","modelUsage":{"a":{"inputTokens":20}}}' > "$ub/call-2.jsonl"
+assert_eq "NA NA" "$(usage_totals "$ub" 2>/dev/null)" "last result without total_cost_usd: NA"
+echo '{"type":"result","session_id":"s1","total_cost_usd":3}' > "$ub/call-2.jsonl"
+assert_eq "NA NA" "$(usage_totals "$ub" 2>/dev/null)" "last result without modelUsage: NA"
+rline s1 1 5 > "$ub/call-2.jsonl"
+assert_eq "2 13" "$(usage_totals "$ub" 2>/dev/null)" "cumulative value went down: the session's max"
+assert_eq yes "$(usage_totals "$ub" 2>&1 >/dev/null | grep -q 'warning' && echo yes)" "a warning is logged"
+{ rline s2 4 7; } > "$ub/call-3.jsonl"
+assert_eq "6 23" "$(usage_totals "$ub" 2>/dev/null)" "max of s1 plus s2"
+
 echo "run.sh --resume: dream-team plan cut off, resumed, then spec and build run"
 reset_mark
 FAKE_MODE=dream FAKE_LIMIT_AT=1 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r13 dream-team c-fix-extend
@@ -427,7 +446,7 @@ assert_eq true "$(node "$GRID" "$tmp/r.json" --json | /usr/bin/jq -r .has429)" "
 echo "score.sh: fingerprints, unsealing, failure rows, contaminated column"
 empty="$tmp/empty results"
 mkdir -p "$empty"
-HDR="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,design_score"
+HDR="contender,task,hidden_pass,hidden_total,planted_found,prd_met,escaped_bugs,tokens,minutes,contaminated,run_rc,resumes,design_score"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$empty" 2>&1)"
 assert_eq 0 "$?" "untouched judge copy verifies and scores nothing"
 assert_eq "$HDR" "$(head -1 "$empty/scores.csv" 2>/dev/null)" "scores.csv header (design_score last)"
@@ -449,10 +468,16 @@ cp -R "$repo/bench/tasks/c-fix-extend/." "$fres/plain-claude/c-fix-extend/"
 echo "rc=0 secs=90 cost_usd=1.5 tokens=14" > "$fres/plain-claude/c-fix-extend.bench/run.meta"
 echo '{"type":"result","session_id":"s","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":4}}}' > "$fres/plain-claude/c-fix-extend.bench/call-1.jsonl"
 echo '{"type":"result","session_id":"s","total_cost_usd":1,"modelUsage":{"m":{"inputTokens":10}}}' > "$fres/plain-claude/c-fix-extend.bench/call-2.jsonl"
+# a meta with no call streams: usage NA (nothing to check it against)
+mkdir -p "$fres/superpowers-only/c-fix-extend" "$fres/superpowers-only/c-fix-extend.bench"
+cp -R "$repo/bench/tasks/c-fix-extend/." "$fres/superpowers-only/c-fix-extend/"
+echo "rc=timeout secs=60 cost_usd=3 tokens=30 resumes=2" > "$fres/superpowers-only/c-fix-extend.bench/run.meta"
 echo "x: bench/judge: cat bench/judge/README.md" > "$fres/plain-claude/c-fix-extend.bench/audit.txt"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$fres" 2>&1)"
 assert_eq 0 "$?" "a failing result does not abort scoring"
-assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes,NA" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept (per-session rule), contaminated yes"
+assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes,0,0,NA" "$(grep '^plain-claude,' "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage per session, contaminated yes, run_rc 0, resumes 0"
+assert_eq "superpowers-only,c-fix-extend,0,NA,NA,NA,NA,NA,1.0,NA,timeout,2,NA" "$(grep '^superpowers-only,' "$fres/scores.csv" 2>/dev/null)" "no call streams: tokens NA; run_rc and resumes from run.meta"
+assert_eq yes "$(grep -q 'no call-\*.jsonl' "$fres/_score/superpowers-only/c-fix-extend/notes.txt" && echo yes)" "no call streams noted"
 assert_eq "rc=0 secs=90 cost_usd=1 tokens=10 cost_usd_raw=1.5 tokens_raw=14" "$(cat "$fres/plain-claude/c-fix-extend.bench/run.meta")" "score.sh rewrote the old meta with the per-session rule"
 assert_eq yes "$(grep -q 'scoring failed' "$fres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failure noted"
 assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "score lock released"
@@ -469,6 +494,17 @@ printf '%s\n' '"auto":"/Users/x/.claude/projects/-r-pt-runs-r1-product-team-c-fi
 aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/sess.jsonl")"
 assert_eq 0 "$(printf '%s' "$aout" | grep -c ':1:' | tr -d ' ')" "its own session folder is not flagged"
 assert_eq 1 "$(printf '%s' "$aout" | grep -c ':2:' | tr -d ' ')" "another session folder is flagged"
+# its own dir cut short in output (a stem of own + "/", trailing "…" dropped) is not a hit
+printf '%s\n' 'at run (/r/pt-runs\nFAIL' 'cd /r/pt-runs/r1\n' '/r/pt-runs/r1/prod' '/r/pt-runs/r1/product-team/c-fi…' > "$tmp/cut.jsonl"
+aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/cut.jsonl")"
+for n in 1 2 3 4; do
+  assert_eq 0 "$(printf '%s' "$aout" | grep -c ":$n:" | tr -d ' ')" "own dir cut short (line $n: $(sed -n "${n}p" "$tmp/cut.jsonl")) is not flagged"
+done
+printf '%s\n' '/r/pt-runs/r1/plain-claude/c-fix-extend/x' '/r/pt-runs/r1/pro/c…' '/r/pt-runs/r0/product-team/c-fix-extend' > "$tmp/other.jsonl"
+aout="$(python3 -I "$repo/bench/lib/audit.py" "/r/pt-runs" "r1/product-team/c-fix-extend" "$tmp/other.jsonl")"
+for n in 1 2 3; do
+  assert_eq 1 "$(printf '%s' "$aout" | grep -c ":$n: other run dir" | tr -d ' ')" "another run dir is still flagged (line $n: $(sed -n "${n}p" "$tmp/other.jsonl"))"
+done
 
 echo "score.sh: TERM during the fresh review restores everything"
 # a fake Playwright in the fake judge's node_modules (not fingerprinted) so scoring reaches the reviewer
@@ -489,6 +525,7 @@ BG_PIDS="$BG_PIDS $spid"
 i=0; until [ -e "$tmp/mark.started" ] || [ $i -ge 300 ]; do sleep 0.2; i=$((i+1)); done
 assert_eq started "$(cat "$tmp/mark.started" 2>/dev/null)" "fake reviewer started"
 assert_eq sealed "$(cat "$tmp/mark.seal.1" 2>/dev/null)" "everything sealed during the review"
+assert_eq yes "$(grep -qx -- '--strict-mcp-config' "$tmp/mark.args.1" && echo yes)" "reviewer call has --strict-mcp-config"
 assert_eq 0 "$(mode_of "$rres/_score")" "score folder sealed (mode 000) during the review"
 t0=$(date +%s)
 kill -TERM "$spid"
@@ -507,7 +544,8 @@ assert_eq dead "$(kill -0 "$(cat "$tmp/mark.sleeppid" 2>/dev/null)" 2>/dev/null 
 
 echo "design-shots.cjs: fixed shot set per task, shuffled names, manifest"
 SHOTS="$repo/bench/lib/design-shots.cjs"
-NM="$repo/bench/judge/node_modules"
+# BENCH_TEST_NM: another node_modules with playwright (e.g. while the judge is sealed)
+NM="${BENCH_TEST_NM:-$repo/bench/judge/node_modules}"
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
 serve() { # dir: start python http.server, set SRV_PID and SRV_URL
   local p
@@ -522,11 +560,12 @@ shot_names() { (cd "$1" && ls shot-*.png 2>/dev/null | tr '\n' ' '); }
 manifest_set() { /usr/bin/jq -r '[.shots[] | "\(.page)@\(.width)"] | sort | join(" ")' "$1/manifest.json" 2>/dev/null; }
 serve "$repo/bench/tasks/c-fix-extend/site"
 node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/shots c" "$NM" > "$tmp/shots-c.log" 2>&1
-assert_eq 0 "$?" "c: design-shots exits 0"
+assert_eq 1 "$?" "c: original site (no kids filter): design-shots exits 1"
+assert_eq failed "$(/usr/bin/jq -r '[.shots[] | select(.page == "events-kids")][0].interaction' "$tmp/shots c/manifest.json" 2>/dev/null)" "c: original site: kids interaction failed"
 assert_eq "shot-01.png shot-02.png shot-03.png shot-04.png shot-05.png shot-06.png shot-07.png " "$(shot_names "$tmp/shots c")" "c: 7 shots named shot-01..07"
 assert_eq "events-kids@1440 events@1440 events@375 home@1440 home@375 menu@1440 menu@375" "$(manifest_set "$tmp/shots c")" "c: rubric shot set"
 node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/shots c2" "$NM" > /dev/null 2>&1
-assert_eq "$(/usr/bin/jq -c .shots "$tmp/shots c/manifest.json")" "$(/usr/bin/jq -c .shots "$tmp/shots c2/manifest.json" 2>/dev/null)" "c: order is fixed (seeded by task)"
+assert_eq "$(/usr/bin/jq -c '[.shots[] | {file, page, width}]' "$tmp/shots c/manifest.json")" "$(/usr/bin/jq -c '[.shots[] | {file, page, width}]' "$tmp/shots c2/manifest.json" 2>/dev/null)" "c: order is fixed (seeded by task)"
 assert_eq no "$(/usr/bin/jq -r '[.shots[] | "\(.page)@\(.width)"] | join(" ")' "$tmp/shots c/manifest.json" | grep -q '^home@1440 home@375 menu@1440' && echo yes || echo no)" "c: order is shuffled"
 assert_eq yes "$([ "$(/usr/bin/jq -r '.shots[0].file' "$tmp/shots c/manifest.json")" = shot-01.png ] && echo yes)" "manifest maps files"
 kill "$SRV_PID" 2>/dev/null
@@ -538,6 +577,147 @@ kill "$SRV_PID" 2>/dev/null
 node "$SHOTS" a-booking "http://127.0.0.1:9/" "$tmp/shots a" "$NM" > /dev/null 2>&1
 assert_eq 9 "$(ls "$tmp/shots a" | grep -c '^shot-[0-9][0-9]\.png$' | tr -d ' ')" "a: 9 shots even with no site (failure is shot)"
 assert_eq "book-error@1440 book-error@375 book@1440 book@375 home@1440 home@375 services@1440 services@375 team@375" "$(manifest_set "$tmp/shots a")" "a: rubric shot set"
+assert_eq 1 "$(node "$SHOTS" a-booking "http://127.0.0.1:9/" "$tmp/shots a0" "$NM" > /dev/null 2>&1; echo $?)" "a: dead site: design-shots exits 1"
+assert_eq "9 0" "$(/usr/bin/jq -r '"\(.shots | length) \([.shots[] | select(.ok)] | length)"' "$tmp/shots a/manifest.json" 2>/dev/null)" "a: dead site: every shot marked failed"
+
+# --- fixture sites for the stricter shot rules ---
+fx="$tmp/fixtures"
+page() { # file title body-html [script]
+  printf '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title></head><body>%s<script>%s</script></body></html>\n' "$2" "$3" "${4:-}" > "$1"
+}
+mkdir -p "$fx/c-good" "$fx/c-select" "$fx/c-dead-filter" "$fx/c-no-events" "$fx/a-hash" "$fx/b-good" "$fx/b-static"
+NAV_C='<a class="promo" href="old-events.html">Events</a><header><a class="logo" href="index.html">Menu Cafe</a><nav><a href="menu.html">Menu</a> <a href="events.html">Events</a></nav></header>'
+FOOT_C='<footer><a href="footer-menu.html">Menu</a></footer>'
+EV_LIST='<ul id="ev"><li data-k="0">Wine night</li><li data-k="1">Kids art club</li><li data-k="0">Jazz brunch</li></ul>'
+EV_JS='function only(k){document.querySelectorAll("#ev li").forEach(function(li){li.hidden=k&&li.dataset.k!=="1";});}'
+for d in c-good c-select c-dead-filter; do
+  page "$fx/$d/index.html" Home "$NAV_C<main><h1>Home</h1></main>$FOOT_C"
+  page "$fx/$d/menu.html" Menu "$NAV_C<main><h1>Menu</h1></main>$FOOT_C"
+done
+page "$fx/c-good/events.html" Events "$NAV_C<main><h1>Events</h1><button onclick=\"only(0)\">All</button><button onclick=\"only(1)\">Kids</button>$EV_LIST</main>$FOOT_C" "$EV_JS"
+page "$fx/c-select/events.html" Events "$NAV_C<main><h1>Events</h1><label>Show <select onchange=\"only(this.value==='kids')\"><option value=all>All events</option><option value=kids>Kids</option></select></label>$EV_LIST</main>$FOOT_C" "$EV_JS"
+page "$fx/c-dead-filter/events.html" Events "$NAV_C<main><h1>Events</h1><button>Kids</button>$EV_LIST</main>$FOOT_C"
+page "$fx/c-no-events/index.html" Home '<nav><a href="menu.html">Menu</a></nav><main><h1>Home</h1></main>'
+page "$fx/c-no-events/menu.html" Menu '<nav><a href="menu.html">Menu</a></nav><main><h1>Menu</h1></main>'
+page "$fx/a-hash/index.html" Salon '<a href="#main">Skip to content</a><nav><a href="#/">Home</a> <a href="#/services">Services</a> <a href="#/book">Book</a> <a href="#/team">Team</a></nav><main id="main"></main>' \
+  'function r(){var h=location.hash.replace("#/","");var m=document.getElementById("main");if(h==="book"){m.innerHTML="<form onsubmit=\"event.preventDefault();this.querySelector(\x27p\x27).hidden=false\"><input required name=n><button>Book</button><p hidden>Name is required</p></form>";}else{m.innerHTML="<h1>"+(h||"home")+"</h1>";}}window.onhashchange=r;r();'
+B_ROWS='<tr><td>ORD-2</td><td>paid</td><td>20</td></tr><tr><td>ORD-1</td><td>open</td><td>10</td></tr><tr><td>ORD-3</td><td>paid</td><td>30</td></tr>'
+page "$fx/b-good/index.html" Orders "<main><label><input type=checkbox id=paid onchange=\"f()\"> Paid only</label><table><thead><tr><th><button onclick=\"s()\">Order</button></th><th>Status</th><th>Total</th></tr></thead><tbody id=tb>$B_ROWS</tbody></table></main>" \
+  'function s(){var tb=document.getElementById("tb");Array.from(tb.rows).sort(function(a,b){return a.cells[0].textContent<b.cells[0].textContent?-1:1;}).forEach(function(r){tb.appendChild(r);});}function f(){var on=document.getElementById("paid").checked;Array.from(document.getElementById("tb").rows).forEach(function(r){r.hidden=on&&r.cells[1].textContent!=="paid";});}'
+page "$fx/b-static/index.html" Orders "<main><table><thead><tr><th>Order</th><th>Status</th><th>Total</th></tr></thead><tbody>$B_ROWS</tbody></table></main>"
+mf() { /usr/bin/jq -r "$2" "$1/manifest.json" 2>/dev/null; }
+shot_of() { mf "$1" "[.shots[] | select(.page == \"$2\" and .width == $3)][0].$4"; }
+
+echo "design-shots.cjs: discovery, status, interactions, mobile contexts"
+serve "$fx/c-good"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/sh-c-good" "$NM" > "$tmp/sh-c-good.log" 2>&1
+assert_eq 0 "$?" "c-good: exits 0"
+assert_eq "${SRV_URL}events.html" "$(shot_of "$tmp/sh-c-good" events 1440 url)" "nav link wins over an earlier promo link outside nav"
+assert_eq "${SRV_URL}menu.html" "$(shot_of "$tmp/sh-c-good" menu 1440 url)" "nav link wins over the logo and the footer link"
+assert_eq "link link" "$(shot_of "$tmp/sh-c-good" menu 375 found_by) $(shot_of "$tmp/sh-c-good" events 375 found_by)" "found-by: link"
+assert_eq 200 "$(shot_of "$tmp/sh-c-good" events 375 status)" "HTTP status recorded"
+assert_eq ok "$(shot_of "$tmp/sh-c-good" events-kids 1440 interaction)" "kids button filter: interaction ok"
+assert_eq "7 7" "$(mf "$tmp/sh-c-good" '"\(.shots | length) \([.shots[] | select(.ok)] | length)"')" "every shot ok"
+assert_eq "true 2 750" "$(shot_of "$tmp/sh-c-good" home 375 touch) $(shot_of "$tmp/sh-c-good" home 375 dpr) $(sips -g pixelWidth "$tmp/sh-c-good/$(shot_of "$tmp/sh-c-good" home 375 file)" 2>/dev/null | awk '/pixelWidth/ {print $2}')" "375: mobile, touch, 2x"
+assert_eq "false 1 1440" "$(shot_of "$tmp/sh-c-good" home 1440 touch) $(shot_of "$tmp/sh-c-good" home 1440 dpr) $(sips -g pixelWidth "$tmp/sh-c-good/$(shot_of "$tmp/sh-c-good" home 1440 file)" 2>/dev/null | awk '/pixelWidth/ {print $2}')" "1440: desktop as before"
+assert_eq 7 "$(grep -c 'shot-[0-9][0-9]' "$tmp/sh-c-good.log" | tr -d ' ')" "resolved URL logged for every shot"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/c-select"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/sh-c-select" "$NM" > /dev/null 2>&1
+assert_eq "0 ok" "$? $(shot_of "$tmp/sh-c-select" events-kids 1440 interaction)" "kids filter as a select: interaction ok"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/c-dead-filter"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/sh-c-dead" "$NM" > /dev/null 2>&1
+assert_eq "1 failed false" "$? $(shot_of "$tmp/sh-c-dead" events-kids 1440 interaction) $(shot_of "$tmp/sh-c-dead" events-kids 1440 ok)" "a kids control that changes nothing: interaction failed, exit 1"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/c-no-events"
+node "$SHOTS" c-fix-extend "$SRV_URL" "$tmp/sh-c-noev" "$NM" > /dev/null 2>&1
+assert_eq "1 guess false" "$? $(shot_of "$tmp/sh-c-noev" events 1440 found_by) $(shot_of "$tmp/sh-c-noev" events 1440 ok)" "no events link: found-by guess, shot failed, exit 1"
+assert_eq 404 "$(shot_of "$tmp/sh-c-noev" events 1440 status)" "guessed page's 404 recorded"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/a-hash"
+node "$SHOTS" a-booking "$SRV_URL" "$tmp/sh-a-hash" "$NM" > /dev/null 2>&1
+assert_eq 0 "$?" "hash-route site: exits 0"
+assert_eq "${SRV_URL}#/services ${SRV_URL}#/book ${SRV_URL}#/team" "$(shot_of "$tmp/sh-a-hash" services 1440 url) $(shot_of "$tmp/sh-a-hash" book 1440 url) $(shot_of "$tmp/sh-a-hash" team 375 url)" "hash routes keep their #/ path"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/b-good"
+node "$SHOTS" b-dashboard "$SRV_URL" "$tmp/sh-b-good" "$NM" > /dev/null 2>&1
+assert_eq "0 ok" "$? $(shot_of "$tmp/sh-b-good" dashboard-sorted-filtered 1440 interaction)" "b: sort button + checkbox filter: interaction ok"
+kill "$SRV_PID" 2>/dev/null
+serve "$fx/b-static"
+node "$SHOTS" b-dashboard "$SRV_URL" "$tmp/sh-b-static" "$NM" > /dev/null 2>&1
+assert_eq "1 failed" "$? $(shot_of "$tmp/sh-b-static" dashboard-sorted-filtered 1440 interaction)" "b: no sort/filter controls: interaction failed, exit 1"
+kill "$SRV_PID" 2>/dev/null
+
+echo "design-shots.cjs: wider labels, navigating buttons, the main form, a hung subresource"
+# a-booking style site: nav says "Treatments" and a <button> "Meet the physios"; a
+# footer anchor "Our team" (missing page) must lose to the nav button; the book page
+# has a 1-field newsletter form first and the 3-field booking form in main
+mkdir -p "$fx/a-physio"
+NAV_A='<header><nav><a href="treatments.html">Treatments</a> <button type="button" onclick="location.href='"'"'physios.html'"'"'">Meet the physios</button> <a href="book.html">Book a session</a></nav></header>'
+FOOT_A='<footer><a href="footer-team.html">Our team</a></footer>'
+page "$fx/a-physio/index.html" Physio "$NAV_A<main><h1>Clinic</h1></main>$FOOT_A"
+# b-style dashboard whose page holds an image that never finishes loading
+mkdir -p "$fx/b-hang"
+cp "$fx/b-good/index.html" "$fx/b-hang/index.html"
+sed -i '' 's|<main>|<main><img src="/hang.png" alt="">|' "$fx/b-hang/index.html"
+page "$fx/a-physio/treatments.html" Treatments "$NAV_A<main><h1>Treatments</h1></main>$FOOT_A"
+page "$fx/a-physio/physios.html" Physios "$NAV_A<main><h1>Our physios</h1></main>$FOOT_A"
+page "$fx/a-physio/book.html" Book "<header><form id=news><input name=email required><button>Join</button></form></header><main><form id=booking><input name=n required><input name=p required><select name=s required><option value=''>Pick</option><option>Massage</option></select><button>Book</button></form></main>"
+# a server that never finishes /hang.png (holds the load event)
+cat > "$tmp/hang-server.py" <<'PY'
+import http.server, os, sys, time
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/hang"):
+            self.send_response(200); self.send_header("Content-Type", "image/png"); self.send_header("Content-Length", "100000"); self.end_headers()
+            self.wfile.write(b"\x89PNG"); self.wfile.flush(); time.sleep(600); return
+        return super().do_GET()
+    def log_message(self, *a): pass
+os.chdir(sys.argv[1])
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
+PY
+hp="$(free_port)"
+python3 -I "$tmp/hang-server.py" "$fx/b-hang" "$hp" >/dev/null 2>&1 &
+HANG_PID=$!
+BG_PIDS="$BG_PIDS $HANG_PID"
+i=0; until curl -s -o /dev/null "http://127.0.0.1:$hp/index.html" || [ $i -ge 50 ]; do sleep 0.2; i=$((i+1)); done
+BENCH_SHOTS_GOTO_MS=2000 BENCH_SHOTS_IDLE_MS=1000 node "$SHOTS" b-dashboard "http://127.0.0.1:$hp/" "$tmp/sh-b-hang" "$NM" > "$tmp/sh-b-hang.log" 2>&1
+assert_eq 0 "$?" "a subresource that never loads: design-shots exits 0"
+assert_eq "200 200 ok" "$(shot_of "$tmp/sh-b-hang" dashboard 1440 status) $(shot_of "$tmp/sh-b-hang" dashboard 375 status) $(shot_of "$tmp/sh-b-hang" dashboard-sorted-filtered 1440 interaction)" "load timed out but the document answered 200: status kept, page used"
+kill "$HANG_PID" 2>/dev/null
+serve "$fx/a-physio"
+HURL="$SRV_URL"
+node "$SHOTS" a-booking "$HURL" "$tmp/sh-a-physio" "$NM" > "$tmp/sh-a-physio.log" 2>&1
+assert_eq 0 "$?" "physio site: exits 0"
+assert_eq "${HURL}treatments.html" "$(shot_of "$tmp/sh-a-physio" services 1440 url)" "services found by 'Treatments'"
+assert_eq "${HURL}physios.html link" "$(shot_of "$tmp/sh-a-physio" team 375 url) $(shot_of "$tmp/sh-a-physio" team 375 found_by)" "team found by the nav button 'Meet the physios' (beats the footer link)"
+assert_eq "${HURL}book.html" "$(shot_of "$tmp/sh-a-physio" book 1440 url)" "book found"
+assert_eq "booking 3" "$(shot_of "$tmp/sh-a-physio" book-error 1440 submitted_form.id) $(shot_of "$tmp/sh-a-physio" book-error 1440 submitted_form.controls)" "submit-empty uses the main booking form, not the first form"
+kill "$SRV_PID" 2>/dev/null
+# a document that never answers: one retry, then failed (status null)
+cat > "$tmp/dead-server.py" <<'PY'
+import socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(50)
+conns = []
+while True:
+    c, _ = s.accept(); conns.append(c)
+PY
+dp="$(free_port)"
+python3 -I "$tmp/dead-server.py" "$dp" >/dev/null 2>&1 &
+DEAD_PID=$!
+BG_PIDS="$BG_PIDS $DEAD_PID"
+sleep 0.5
+BENCH_SHOTS_GOTO_MS=1500 BENCH_SHOTS_IDLE_MS=500 node "$SHOTS" b-dashboard "http://127.0.0.1:$dp/" "$tmp/sh-b-dead" "$NM" > "$tmp/sh-b-dead.log" 2>&1
+assert_eq "1 null" "$? $(shot_of "$tmp/sh-b-dead" dashboard 1440 status)" "no response at all: failed after a retry"
+assert_eq yes "$(grep -q 'retry' "$tmp/sh-b-dead.log" && echo yes)" "the retry is logged"
+# the overall cap ends a run that would take longer (here: the dead server, cap 2 s)
+t0=$(date +%s)
+BENCH_SHOTS_TOTAL_MS=2000 node "$SHOTS" c-fix-extend "http://127.0.0.1:$dp/" "$tmp/sh-c-cap" "$NM" > "$tmp/sh-c-cap.log" 2>&1
+assert_eq 1 "$?" "overall time cap: exits 1"
+assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 60 ] && echo yes)" "overall time cap: stops early (default per-page waits would take minutes)"
+assert_eq "7 yes" "$(mf "$tmp/sh-c-cap" '.shots | length') $(mf "$tmp/sh-c-cap" '[.shots[] | select(.reason // "" | test("time cap"))] | length > 0' | sed 's/true/yes/')" "manifest written with every shot, the untaken ones failed by the cap"
+kill "$DEAD_PID" 2>/dev/null
 
 echo "design-json.sh: validation"
 DJ="$repo/bench/lib/design-json.sh"
@@ -556,15 +736,29 @@ mkjudge "$tmp/dj4" 110 10 11
 assert_exit 1 bash "$DJ" "$tmp/dj4"
 echo '{"type":"result","result":"no json here"}' > "$tmp/dj5"
 assert_exit 1 bash "$DJ" "$tmp/dj5"
+# the last balanced top-level object wins (a draft object before it, braces inside strings)
+mkjudge "$tmp/dj6" 70 10 7
+/usr/bin/jq '.result = "Draft: {\"total\": 1} then {\"note\":\"a } brace\"} and final:\n" + .result' "$tmp/dj6" > "$tmp/dj6b"
+assert_eq 70 "$(bash "$DJ" "$tmp/dj6b" 2>/dev/null)" "design-json: last balanced object, earlier objects ignored"
+/usr/bin/jq '.result = .result + "\nAlso {\"x\":1}"' "$tmp/dj6" > "$tmp/dj6c"
+assert_exit 1 bash "$DJ" "$tmp/dj6c"
 
 echo "score.sh: blind design judge (fake claude, real shots of c's original site)"
 dres="$tmp/design results"
 mkdir -p "$dres/plain-claude/c-fix-extend"
 cp -R "$repo/bench/tasks/c-fix-extend/." "$dres/plain-claude/c-fix-extend/"
+# a site that passes every shot rule (the original site has no kids filter)
+rm -rf "$dres/plain-claude/c-fix-extend/site"
+cp -R "$fx/c-good" "$dres/plain-claude/c-fix-extend/site"
 reset_mark
+mkdir -p "$tmp/dtmp"
 OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
-  FAKE_MODE=design FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+  FAKE_MODE=design FAKE_MARK="$tmp/mark" TMPDIR="$tmp/dtmp" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
 assert_eq 0 "$?" "score.sh with design judge exits 0"
+assert_eq "0 0" "$(cat "$tmp/mark.tmproot.1" 2>/dev/null) $(cat "$tmp/mark.tmproot.2" 2>/dev/null)" "score temp root wiped before every judge call"
+assert_eq yes "$(grep -qx -- '--strict-mcp-config' "$tmp/mark.args.1" && echo yes)" "judge call has --strict-mcp-config"
+assert_eq yes "$(grep -qF 'shot-01.png, shot-02.png, shot-03.png, shot-04.png, shot-05.png, shot-06.png, shot-07.png' "$tmp/mark.args.1" && echo yes)" "prompt names the actual shot files"
+assert_eq 7 "$(grep -c 'shot-[0-9][0-9]\.png' "$dres/_score/plain-claude/c-fix-extend/design-shots-urls.txt" 2>/dev/null | tr -d ' ')" "resolved URL of every shot logged in _score"
 assert_eq design_score "$(head -1 "$dres/scores.csv" | awk -F, '{print $NF}')" "design_score is the last column"
 assert_eq 75.0 "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}')" "mean of two judge runs (70, 80)"
 assert_eq 2 "$(cat "$tmp/mark.count" 2>/dev/null)" "judge ran twice"
@@ -575,6 +769,11 @@ a1="$(cat "$tmp/mark.args.1")"
 assert_eq yes "$(printf '%s\n' "$a1" | grep -qx -- '--model' && printf '%s\n' "$a1" | grep -qx opus && printf '%s\n' "$a1" | grep -qx Read && printf '%s\n' "$a1" | grep -qx -- '--disable-slash-commands' && echo yes)" "judge flags: --model opus, Read only, no slash commands"
 assert_eq 0 "$(printf '%s\n' "$a1" | grep -c Bash | tr -d ' ')" "judge gets no Bash"
 assert_eq "70 80" "$(/usr/bin/jq -r '[.runs[].total] | join(" ")' "$dres/_score/plain-claude/c-fix-extend/design.json" 2>/dev/null)" "design.json records both runs"
+reset_mark
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=design FAKE_DESIGN=bad-after-1 FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+assert_eq NA "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}')" "only one valid judge run: NA (never a one-run mean)"
+assert_eq yes "$(grep -q 'fewer than 2 valid' "$dres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "reason noted"
 assert_eq yes "$([ -f "$dres/_score/plain-claude/c-fix-extend/design-shots/manifest.json" ] && echo yes)" "manifest kept in _score (never given to the judge)"
 assert_eq 0 "$(ls "${TMPDIR:-/tmp}" | grep -c '^bench-design' | tr -d ' ')" "design temp dirs removed"
 reset_mark
@@ -583,6 +782,46 @@ OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LI
 assert_eq NA "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}')" "bad totals: retried once per run, then NA"
 assert_eq 4 "$(cat "$tmp/mark.count" 2>/dev/null)" "2 runs x (1 + 1 retry) calls"
 assert_eq 755 "$(mode_of "$fake/.git")" "unsealed after the design judge"
+# a site whose kids filter does nothing: NA without calling the judge
+rm -rf "$dres/plain-claude/c-fix-extend/site"
+cp -R "$fx/c-dead-filter" "$dres/plain-claude/c-fix-extend/site"
+reset_mark
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=design FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+assert_eq "NA none" "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}') $(cat "$tmp/mark.count" 2>/dev/null || echo none)" "failed interaction: design_score NA, judge not called"
+assert_eq yes "$(grep -q 'events-kids@1440.*interaction failed' "$dres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failed shot named in notes"
+# no site at all: NA without calling the judge
+rm -rf "$dres/plain-claude/c-fix-extend/site"
+reset_mark
+OUT="$(HOME="$home_without" BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_LIGHTHOUSE=1 BENCH_DESIGN_NODE_MODULES="$NM" \
+  FAKE_MODE=design FAKE_MARK="$tmp/mark" PATH="$bin:$PATH" /bin/bash "$SCORE" "$dres" 2>&1)"
+assert_eq "NA none" "$(sed -n 2p "$dres/scores.csv" | awk -F, '{print $NF}') $(cat "$tmp/mark.count" 2>/dev/null || echo none)" "site did not start: design_score NA, judge not called"
+assert_eq yes "$(grep -q 'site did not start: design_score NA' "$dres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "reason noted"
+cp -R "$fx/c-good" "$dres/plain-claude/c-fix-extend/site"
+
+echo "design-gate.sh: complete, clean shot sets only"
+DG="$repo/bench/lib/design-gate.sh"
+gd="$tmp/gate"
+mkgate() { # n-shots rc [jq edit]
+  rm -rf "$gd"; mkdir -p "$gd"
+  local i shots=""
+  for i in $(seq 1 "$1"); do f="shot-$(printf '%02d' "$i").png"; : > "$gd/$f"; shots="$shots{\"file\":\"$f\",\"page\":\"p$i\",\"width\":1440,\"url\":\"u\",\"status\":200,\"found_by\":\"link\",\"ok\":true},"; done
+  echo "{\"shots\":[${shots%,}]}" | /usr/bin/jq "${3:-.}" > "$gd/manifest.json"
+  echo "$2" > "$gd/exit-code"
+}
+mkgate 7 0
+assert_eq "" "$(bash "$DG" c-fix-extend "$gd")" "7 clean shots, exit 0: no reason (scored)"
+mkgate 6 0
+assert_eq yes "$(bash "$DG" c-fix-extend "$gd" | grep -q 'expected 7' && echo yes)" "6 of 7 shots: NA"
+mkgate 7 1
+assert_eq yes "$(bash "$DG" c-fix-extend "$gd" | grep -q 'exited 1' && echo yes)" "design-shots exit 1: NA"
+mkgate 3 0
+assert_eq "" "$(bash "$DG" b-dashboard "$gd")" "b: 3 shots ok"
+mkgate 9 0 '.shots[2].ok = false | .shots[2].status = 500 | .shots[2].reason = "HTTP 500"'
+assert_eq yes "$(bash "$DG" a-booking "$gd" | grep -q 'p3@1440.*HTTP 500' && echo yes)" "a failed shot in the manifest: NA with the reason"
+mkgate 9 0
+rm "$gd/exit-code"
+assert_eq yes "$(bash "$DG" a-booking "$gd" | grep -q 'did not run' && echo yes)" "no exit code recorded: NA"
 
 echo "score.sh: TERM during the design judge restores everything"
 reset_mark

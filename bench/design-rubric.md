@@ -27,4 +27,4 @@ Shot set per task, taken in Chromium after fonts load (`document.fonts.ready`), 
 - a-booking: home, services, book (empty), book after submitting it empty (the error state), and team at 375 only.
 - b-dashboard: the dashboard at its starting state, and after one sort plus one filter at 1440.
 - c-fix-extend: home, menu, events (default), and events with the "Kids" filter applied at 1440.
-Missing pages are shot as whatever the address returns, so the judge sees the failure.
+A required page that is missing (no link to it), answers non-2xx or does not load gives design_score NA for that result; the judge is not asked to score it.
