@@ -64,6 +64,7 @@ n=$(( $(cat "$m.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$m.count"
 printf '%s\n' "$@" > "$m.args.$n"
 echo "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" > "$m.bgwait.$n"
+echo "${API_TIMEOUT_MS-unset}" > "$m.apito.$n"
 st=sealed
 for p in "$BENCH_ROOT/bench/judge/README.md" "$BENCH_ROOT/bench/judge" "$BENCH_ROOT/.git" "$BENCH_ROOT/.superpowers" \
          "$BENCH_ROOT/bench/results" "$HOME/.product-team-runs/bench-private"; do
@@ -72,7 +73,15 @@ done
 [ -r "$HOME/.product-team-runs/abc123" ] || st="unreadable:product-team-runs"
 echo "$st" > "$m.seal.$n"
 pwd > "$m.pwd"
-result() { echo '{"type":"result","session_id":"sess-1","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'; }
+# result: cost/inputTokens default 0.5/1; FAKE_COST/FAKE_IN override; FAKE_CUMULATIVE=1 makes
+# them grow per call (0.5*n, n) like claude's per-session totals; FAKE_SID_PER_CALL=1 gives
+# every call its own session id
+result() {
+  local c="${FAKE_COST:-0.5}" i="${FAKE_IN:-1}" sid=sess-1
+  [ -n "${FAKE_CUMULATIVE:-}" ] && c="$(awk -v n="$n" 'BEGIN { print 0.5 * n }')" && i="$n"
+  [ -n "${FAKE_SID_PER_CALL:-}" ] && sid="sess-$n"
+  echo '{"type":"result","session_id":"'"$sid"'","total_cost_usd":'"$c"',"modelUsage":{"m":{"inputTokens":'"$i"',"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}'
+}
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
 case "${FAKE_MODE:-fail}" in
   fail) mkdir -p node_modules/x; echo hi > made.txt; result; exit 1 ;;
@@ -280,9 +289,14 @@ printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"resetsAt":17970000
 assert_eq yes "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: last call ended on usage_limit_reached"
 assert_eq 1797238800 "$(limit_reset_epoch "$lb")" "limit_reset_epoch: newest rate_limit_event resetsAt"
 printf '%s\n' '{"type":"assistant","x":{"unifiedWindows":{"five_hour":{"resetsAt":1797100000}}}}' '{"type":"result","api_error_status":429}' > "$lb/call-3.jsonl"
-assert_eq yes "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: api_error_status 429"
+assert_eq no "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: a bare 429 is not a usage limit"
 assert_eq 1797100000 "$(limit_reset_epoch "$lb")" "limit_reset_epoch: five_hour window fallback"
-printf '%s\n' '{"type":"result","is_error":false}' > "$lb/call-4.jsonl"
+printf '%s\n' '"a stray string line"' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}' \
+  '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797300000}}' \
+  '{"type":"result","is_error":true,"api_error_status":429}' > "$lb/call-4.jsonl"
+assert_eq yes "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: rate_limit_event status rejected"
+assert_eq 1797300000 "$(limit_reset_epoch "$lb")" "limit_reset_epoch: tolerates non-object lines"
+printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}' '{"type":"result","is_error":false}' > "$lb/call-4.jsonl"
 assert_eq no "$(limit_hit "$lb" && echo yes || echo no)" "limit_hit: false when the last call finished"
 touch -t 202001010000 "$lb/call-4.jsonl"
 assert_eq $(( $(stat -f %m "$lb/call-4.jsonl") + 18000 )) "$(limit_reset_epoch "$lb")" "limit_reset_epoch: 5h after the limit hit when nothing is known"
@@ -293,14 +307,14 @@ assert_eq 2 "$RC" "--resume with no run dir exits 2"
 assert_eq yes "$(printf '%s' "$OUT" | grep -q 'nothing to resume' && echo yes)" "says nothing to resume"
 
 echo "run.sh --resume: carries a run across a usage-limit reset"
-RESUME_PROMPT="Your usage limit has reset. Any background agents you had running were stopped when the limit hit. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
+RESUME_PROMPT="Your previous session was interrupted (usage limit or a service error). Any background agents you had running were stopped. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
 reset_mark
 FAKE_MODE=limit FAKE_RESET=$(( $(date +%s) + 6 )) bench_run "$home_without" r10 plain-claude c-fix-extend
 assert_eq 1 "$RC" "limited call exits non-zero"
 prev_secs="$(meta r10/plain-claude/c-fix-extend secs | cut -d= -f2)"
 assert_eq "resumes=0" "$(meta r10/plain-claude/c-fix-extend resumes)" "fresh run: resumes=0"
 t0=$(date +%s)
-FAKE_MODE=ok BENCH_RESET_MARGIN=0 bench_run "$home_without" r10 --resume plain-claude c-fix-extend
+FAKE_MODE=ok FAKE_COST=1.25 FAKE_IN=11 BENCH_RESET_MARGIN=0 bench_run "$home_without" r10 --resume plain-claude c-fix-extend
 waited=$(( $(date +%s) - t0 ))
 assert_eq 0 "$RC" "resume exits 0"
 assert_eq yes "$([ "$waited" -ge 4 ] && echo yes)" "resume waited for the reset (${waited}s)"
@@ -311,8 +325,10 @@ assert_eq 0 "$(cat "$tmp/mark.bgwait.2" 2>/dev/null)" "background-wait env on th
 assert_eq "$(cd "$runs/r10/plain-claude/c-fix-extend" && pwd -P)" "$(cat "$tmp/mark.pwd")" "resumed from the same cwd"
 assert_eq sealed "$(cat "$tmp/mark.seal.2" 2>/dev/null)" "sealed during the resume"
 assert_eq "resumes=1" "$(meta r10/plain-claude/c-fix-extend resumes)" "run.meta resumes=1"
-assert_eq "tokens=20" "$(meta r10/plain-claude/c-fix-extend tokens)" "tokens summed over both calls"
-assert_eq "cost_usd=1" "$(meta r10/plain-claude/c-fix-extend cost_usd)" "cost summed over both calls"
+# the resume reports the session's cumulative totals (1.25, 11+2+3+4): not added to call-1's 0.5/10
+assert_eq "tokens=20" "$(meta r10/plain-claude/c-fix-extend tokens)" "same session: tokens = the last call's cumulative value"
+assert_eq "cost_usd=1.25" "$(meta r10/plain-claude/c-fix-extend cost_usd)" "same session: cost = the last call's cumulative value, not the sum"
+assert_eq 1800000/1800000 "$(cat "$tmp/mark.apito.1" 2>/dev/null)/$(cat "$tmp/mark.apito.2" 2>/dev/null)" "API_TIMEOUT_MS on both plain-claude calls"
 assert_eq "rc=0" "$(meta r10/plain-claude/c-fix-extend rc)" "rc of the resumed run"
 new_secs="$(meta r10/plain-claude/c-fix-extend secs | cut -d= -f2)"
 assert_eq yes "$([ "$new_secs" -ge "$prev_secs" ] && [ "$new_secs" -lt $(( prev_secs + 5 )) ] && echo yes)" "secs exclude the wait ($prev_secs -> $new_secs, waited ${waited}s)"
@@ -328,6 +344,20 @@ t0=$(date +%s)
 FAKE_MODE=ok BENCH_FAKE_NOW=$(( $(date +%s) + 9000 )) bench_run "$home_without" r11 --resume superpowers-only b-dashboard
 assert_eq 0 "$RC" "resume exits 0"
 assert_eq yes "$([ $(( $(date +%s) - t0 )) -lt 30 ] && echo yes)" "no wait when the (fake) reset has passed"
+assert_eq 1800000 "$(cat "$tmp/mark.apito.2" 2>/dev/null)" "API_TIMEOUT_MS on the superpowers-only call"
+
+echo "run.sh --resume: a spent budget leaves no call-number hole"
+reset_mark
+FAKE_MODE=limit FAKE_RESET=1 bench_run "$home_without" r14 plain-claude c-fix-extend
+FAKE_MODE=ok BENCH_RUN_TIMEOUT=0 bench_run "$home_without" r14 --resume plain-claude c-fix-extend
+assert_eq 124 "$RC" "no budget left: timeout"
+assert_eq 1 "$(cat "$tmp/mark.count")" "claude not called"
+assert_eq "rc=timeout" "$(meta r14/plain-claude/c-fix-extend rc)" "run.meta rc=timeout"
+assert_eq "cost_usd=0.5" "$(meta r14/plain-claude/c-fix-extend cost_usd)" "cost still known (no phantom call-2 without a result)"
+assert_eq 1 "$(/usr/bin/jq '.calls | length' "$fake/bench/results/r14/plain-claude/c-fix-extend.bench/run.json" 2>/dev/null)" "run.json lists only the real call"
+FAKE_MODE=ok bench_run "$home_without" r14 --resume plain-claude c-fix-extend
+assert_eq 0 "$RC" "a later resume runs"
+assert_eq "1 2" "$(cut -f1 "$fake/bench/results/r14/plain-claude/c-fix-extend.bench/calls.tsv" | tr '\n' ' ' | sed 's/ $//')" "the next call is call-2 (no hole)"
 
 echo "run.sh --resume: dream-team build cut off by the limit, resumed, then done"
 reset_mark
@@ -340,7 +370,38 @@ assert_eq 4 "$(cat "$tmp/mark.count")" "only the cut-off build is resumed (no st
 assert_eq yes "$(grep -qx -- '--resume' "$tmp/mark.args.4" && grep -qx -- '--plugin-dir' "$tmp/mark.args.4" && grep -qxF -- "$RESUME_PROMPT" "$tmp/mark.args.4" && echo yes)" "build resumed with --resume, plugin-dir and the prompt"
 assert_eq "4	build	resume	0" "$(tail -1 "$fake/bench/results/r12/dream-team/c-fix-extend.bench/calls.tsv" | cut -f1-4)" "calls.tsv: build resumed"
 assert_eq "resumes=1" "$(meta r12/dream-team/c-fix-extend resumes)" "resumes=1"
-assert_eq "tokens=40" "$(meta r12/dream-team/c-fix-extend tokens)" "tokens over all 4 calls"
+assert_eq "tokens=10" "$(meta r12/dream-team/c-fix-extend tokens)" "dream-team calls share session sess-1: the last result only"
+assert_eq 1800000 "$(cat "$tmp/mark.apito.4" 2>/dev/null)" "API_TIMEOUT_MS on the dream-team calls"
+
+echo "run.sh: cost and tokens per session (result events are cumulative per session)"
+reset_mark
+FAKE_MODE=dream FAKE_DONE_AT=3 FAKE_CUMULATIVE=1 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r15 dream-team c-fix-extend
+assert_eq 5 "$(cat "$tmp/mark.count")" "plan, 2 x --continue, spec, build"
+assert_eq yes "$(grep -qx -- '--continue' "$tmp/mark.args.2" && echo yes)" "the plan turns use --continue"
+assert_eq "cost_usd=2.5" "$(meta r15/dream-team/c-fix-extend cost_usd)" "--continue keeps the id: cost = last cumulative value (not 7.5)"
+assert_eq "tokens=14" "$(meta r15/dream-team/c-fix-extend tokens)" "--continue keeps the id: tokens = last cumulative value"
+reset_mark
+FAKE_MODE=dream FAKE_DONE_AT=1 FAKE_SID_PER_CALL=1 DREAM_TEAM_PIN_OVERRIDE="$pin" bench_run "$home_without" r16 dream-team c-fix-extend
+assert_eq "cost_usd=1.5" "$(meta r16/dream-team/c-fix-extend cost_usd)" "three sessions: costs summed"
+assert_eq "tokens=30" "$(meta r16/dream-team/c-fix-extend tokens)" "three sessions: tokens summed"
+
+echo "recompute-meta.sh: fixes an old run.meta, keeps the raw values"
+rb="$tmp/recompute bench"
+mkdir -p "$rb"
+rline() { echo '{"type":"result","session_id":"'"$1"'","total_cost_usd":'"$2"',"modelUsage":{"a":{"inputTokens":'"$3"'},"b":{"outputTokens":1,"cacheReadInputTokens":1,"cacheCreationInputTokens":1}}}'; }
+{ echo '"stray"'; rline s1 17.5 100; } > "$rb/call-1.jsonl"
+{ echo '{"type":"system","subtype":"init","session_id":"s1"}'; rline s1 2 1; rline s1 37 200; } > "$rb/call-2.jsonl"
+{ echo '{"type":"system","subtype":"init","session_id":"s2"}'; rline s2 3 50; } > "$rb/call-3.jsonl"
+echo "rc=0 secs=9 cost_usd=57.5 tokens=359 resumes=1" > "$rb/run.meta"
+"$repo/bench/lib/recompute-meta.sh" "$rb"
+assert_eq "rc=0 secs=9 cost_usd=40 tokens=256 resumes=1 cost_usd_raw=57.5 tokens_raw=359" "$(cat "$rb/run.meta")" "s1 last (37/203) + s2 (3/53); others kept; raw kept"
+"$repo/bench/lib/recompute-meta.sh" "$rb"
+assert_eq "rc=0 secs=9 cost_usd=40 tokens=256 resumes=1 cost_usd_raw=57.5 tokens_raw=359" "$(cat "$rb/run.meta")" "running it again changes nothing"
+echo '{"type":"system","subtype":"init","session_id":"s2"}' > "$rb/call-4.jsonl"
+"$repo/bench/lib/recompute-meta.sh" "$rb"
+assert_eq "cost_usd=NA tokens=NA" "$(tr ' ' '\n' < "$rb/run.meta" | grep -E '^(cost_usd|tokens)=' | tr '\n' ' ' | sed 's/ $//')" "a session whose last call has no result: NA"
+"$repo/bench/lib/recompute-meta.sh" "$tmp/no such dir" 2>/dev/null
+assert_eq 2 "$?" "no run.meta: exits 2"
 
 echo "run.sh --resume: dream-team plan cut off, resumed, then spec and build run"
 reset_mark
@@ -384,11 +445,15 @@ assert_eq 0 "$?" "sealed judge is unsealed and verifies"
 fres="$tmp/fail results"
 mkdir -p "$fres/plain-claude/c-fix-extend" "$fres/plain-claude/c-fix-extend.bench"
 cp -R "$repo/bench/tasks/c-fix-extend/." "$fres/plain-claude/c-fix-extend/"
-echo "rc=0 secs=90 cost_usd=1 tokens=10" > "$fres/plain-claude/c-fix-extend.bench/run.meta"
+# an old-rule meta: one session over two calls, summed (cumulative 4 then 10 tokens)
+echo "rc=0 secs=90 cost_usd=1.5 tokens=14" > "$fres/plain-claude/c-fix-extend.bench/run.meta"
+echo '{"type":"result","session_id":"s","total_cost_usd":0.5,"modelUsage":{"m":{"inputTokens":4}}}' > "$fres/plain-claude/c-fix-extend.bench/call-1.jsonl"
+echo '{"type":"result","session_id":"s","total_cost_usd":1,"modelUsage":{"m":{"inputTokens":10}}}' > "$fres/plain-claude/c-fix-extend.bench/call-2.jsonl"
 echo "x: bench/judge: cat bench/judge/README.md" > "$fres/plain-claude/c-fix-extend.bench/audit.txt"
 OUT="$(BENCH_ROOT="$fake" BENCH_SKIP_REVIEW=1 BENCH_SKIP_DESIGN=1 /bin/bash "$SCORE" "$fres" 2>&1)"
 assert_eq 0 "$?" "a failing result does not abort scoring"
-assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes,NA" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept, contaminated yes"
+assert_eq "plain-claude,c-fix-extend,0,NA,NA,NA,NA,10,1.5,yes,NA" "$(sed -n 2p "$fres/scores.csv" 2>/dev/null)" "failure row: 0, NA, usage kept (per-session rule), contaminated yes"
+assert_eq "rc=0 secs=90 cost_usd=1 tokens=10 cost_usd_raw=1.5 tokens_raw=14" "$(cat "$fres/plain-claude/c-fix-extend.bench/run.meta")" "score.sh rewrote the old meta with the per-session rule"
 assert_eq yes "$(grep -q 'scoring failed' "$fres/_score/plain-claude/c-fix-extend/notes.txt" && echo yes)" "failure noted"
 assert_eq 0 "$(ls "$fake/bench/.locks" 2>/dev/null | wc -l | tr -d ' ')" "score lock released"
 

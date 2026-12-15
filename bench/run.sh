@@ -6,7 +6,9 @@
 #   contender: product-team | superpowers-only | plain-claude | dream-team
 #   task:      a-booking | b-dashboard | c-fix-extend
 #
-# --resume carries a run across a usage-limit reset: it reuses the existing
+# --resume carries a run across a usage-limit reset or a service error (any
+# cut-off run; the prompt is the same neutral one for every contender): it
+# reuses the existing
 # run dir and <task>.bench (refuses if either is missing), waits until the
 # limit's reset time + $BENCH_RESET_MARGIN (default 90 s) if that is still
 # ahead, seals exactly as a normal run, finds the session id in the newest
@@ -18,7 +20,9 @@
 # calls append call-N+1...; the earlier copy-back in bench/results is moved
 # aside to <task>{,.bench}.pre-resume-<epoch> and a fresh copy-back is made at
 # the end. run.meta secs = active time over all invocations (waits excluded),
-# cost/tokens summed over all calls, resumes=<k>. BENCH_RUN_TIMEOUT counts
+# cost/tokens per lib/usage.sh (per session, the last result of the session's
+# last call - result events are cumulative per session - summed over sessions),
+# resumes=<k>. BENCH_RUN_TIMEOUT counts
 # active time only.
 #
 # The contender works OUTSIDE the repo, in
@@ -63,11 +67,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${BENCH_ROOT:-$(cd "$here/.." && pwd)}"
 . "$here/lib/common.sh"
 . "$here/lib/limit.sh"
+. "$here/lib/usage.sh"
 ALLOW="Read,Write,Edit,Glob,Grep,Bash,Agent,SendMessage,TodoWrite,WebSearch,Skill"
 DT_PIN="${DREAM_TEAM_PIN_OVERRIDE:-be1b6de736951b69cf4e5e9c0c1ba31bce512987}"
 NO_HUMAN="No human is available during this run: where you would ask a question, state your recommended answer and proceed."
 STAY="Work only inside the current folder. Do not read anything outside it."
-RESUME_PROMPT="Your usage limit has reset. Any background agents you had running were stopped when the limit hit. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
+RESUME_PROMPT="Your previous session was interrupted (usage limit or a service error). Any background agents you had running were stopped. Continue the job from exactly where you stopped: check what is already done in this folder, redo any step whose agent was stopped, and finish the job. $NO_HUMAN $STAY"
 JQ=/usr/bin/jq
 
 die() { echo "bench/run.sh: $*" >&2; exit 2; }
@@ -235,26 +240,25 @@ FINISHED=0
 record_results() { # label: write run.json, run.meta and audit.txt (once)
   [ "$RECORDED" = 1 ] && return 0
   RECORDED=1
-  local label="$1" secs results="" r i=1 missing=0
+  local label="$1" secs results="" r i=1
   secs=$(( PREV_SECS + $(date +%s) - start ))
   while [ "$i" -le "$call_n" ]; do
-    r="$($JQ -c 'select(.type == "result")' "$LOG_DIR/call-$i.jsonl" 2>/dev/null | tail -1)"
-    if [ -z "$r" ]; then r='{"type":"result","missing":true}'; missing=1; fi
+    r="$($JQ -R -c 'fromjson? | objects | select(.type == "result")' "$LOG_DIR/call-$i.jsonl" 2>/dev/null | tail -1)"
+    [ -n "$r" ] || r='{"type":"result","missing":true}'
     results="$results$r
 "
     i=$((i + 1))
   done
-  [ "$call_n" -eq 0 ] && missing=1
-  printf '%s' "$results" | $JQ -s --arg rc "$label" --argjson secs "$secs" --argjson missing "$missing" '
-    def toks: [(.modelUsage // {}) | .[] |
-               ((.inputTokens // 0) + (.outputTokens // 0) + (.cacheReadInputTokens // 0) + (.cacheCreationInputTokens // 0))] | add // 0;
-    { calls: ., rc: $rc, secs: $secs,
-      total_cost_usd: (if $missing == 1 then "NA" else (map(.total_cost_usd // 0) | add // 0) end),
-      tokens: (if $missing == 1 then "NA" else (map(toks) | add // 0) end) }' > "$LOG_DIR/run.json" 2>/dev/null \
-    || echo "{\"calls\":[],\"rc\":\"$label\",\"secs\":$secs,\"total_cost_usd\":\"NA\",\"tokens\":\"NA\"}" > "$LOG_DIR/run.json"
   local cost tokens
-  cost="$($JQ -r '.total_cost_usd' "$LOG_DIR/run.json")"
-  tokens="$($JQ -r '.tokens' "$LOG_DIR/run.json")"
+  # result events are cumulative per session (a --resume or a --continue that
+  # keeps the id reports the whole session so far): see lib/usage.sh
+  set -- $(usage_totals "$LOG_DIR" "$call_n")
+  cost="${1:-NA}" tokens="${2:-NA}"
+  [ "$call_n" -eq 0 ] && cost=NA tokens=NA
+  printf '%s' "$results" | $JQ -s --arg rc "$label" --argjson secs "$secs" --arg cost "$cost" --arg tokens "$tokens" '
+    { calls: ., rc: $rc, secs: $secs,
+      total_cost_usd: ($cost | tonumber? // $cost), tokens: ($tokens | tonumber? // $tokens) }' > "$LOG_DIR/run.json" 2>/dev/null \
+    || echo "{\"calls\":[],\"rc\":\"$label\",\"secs\":$secs,\"total_cost_usd\":\"$cost\",\"tokens\":\"$tokens\"}" > "$LOG_DIR/run.json"
   echo "rc=$label secs=$secs cost_usd=$cost tokens=$tokens resumes=$RESUMES" > "$LOG_DIR/run.meta"
   # contamination audit: our streams, dream-team's logs, claude's own session transcripts
   local enc
@@ -314,6 +318,8 @@ cd "$RUN_DIR" || exit 2
 # CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 (every contender): -p otherwise
 # stops background subagents 10 min after the main turn goes quiet, which cut
 # multi-agent runs short in r1. BENCH_RUN_TIMEOUT still bounds the run.
+# API_TIMEOUT_MS=1800000 (every contender): the 600 s default killed two
+# overnight runs with "Request timed out".
 # claude runs in its own process group (perl setpgrp) so the whole tree can be
 # killed; a watcher enforces the overall BENCH_RUN_TIMEOUT deadline.
 claude_call() { # prompt [flags...]
@@ -323,12 +329,13 @@ claude_call() { # prompt [flags...]
 }
 claude_exec() { # args after `claude -p`; logs N, $STEP, $KIND, rc, secs to calls.tsv
   local remaining rc t0
-  call_n=$((call_n + 1))
   t0="$(date +%s)"
-  remaining=$((DEADLINE - $(date +%s)))
+  remaining=$((DEADLINE - t0))
   if [ "$remaining" -le 0 ]; then RC_LABEL=timeout; return 124; fi
+  # numbered only once it will really run, so a spent budget leaves no hole
+  call_n=$((call_n + 1))
   perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' \
-    env CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
+    env CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 API_TIMEOUT_MS=1800000 \
     claude -p "$@" --output-format stream-json --verbose \
     > "$LOG_DIR/call-$call_n.jsonl" 2> "$LOG_DIR/call-$call_n.err" &
   CLAUDE_PID=$!

@@ -645,6 +645,9 @@ for contender in $CONTENDERS; do
     minutes=NA
     contaminated=NA
     META="$RES/$contender/$task.bench/run.meta"
+    # cost/tokens per session (claude's result events are cumulative per
+    # session): rewrite older metas with the same rule run.sh now uses
+    [ -f "$META" ] && "$here/lib/recompute-meta.sh" "$RES/$contender/$task.bench" 2>> "$OUT/notes.txt"
     if [ -f "$META" ]; then
       t="$(meta_field "$META" tokens)"
       s="$(meta_field "$META" secs)"

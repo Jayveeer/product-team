@@ -2,8 +2,11 @@
 #
 #   limit_hit <bench-dir>          true if the last call (highest call-N.jsonl)
 #                                  ended on a usage limit: its final result event
-#                                  has api_error "usage_limit_reached" or
-#                                  api_error_status 429.
+#                                  has api_error "usage_limit_reached", or the
+#                                  call has a rate_limit_event with status
+#                                  "rejected". A bare 429 is not enough (a
+#                                  transient rate limit or overload is not a
+#                                  usage-limit hit).
 #   limit_reset_epoch <bench-dir>  epoch seconds when that limit resets: the
 #                                  newest rate_limit_event's resetsAt in that call,
 #                                  else its five_hour window resetsAt, else 5 h after
@@ -30,8 +33,10 @@ limit_hit() {
   local n
   n="$(last_call_n "$1")"
   [ "$n" -gt 0 ] || return 1
-  /usr/bin/jq -s -e '[.[] | select(.type == "result")] | last
-    | . != null and (.api_error == "usage_limit_reached" or .api_error_status == 429)' \
+  /usr/bin/jq -R -s -e '[split("\n")[] | fromjson? | objects] as $e
+    | (([$e[] | select(.type == "result")] | last | .api_error?) == "usage_limit_reached")
+      or ([$e[] | select(.type == "rate_limit_event")
+           | (.rate_limit_info.status? // .status?)] | any(. == "rejected"))' \
     "$1/call-$n.jsonl" >/dev/null 2>&1
 }
 
@@ -47,7 +52,7 @@ limit_reset_epoch() {
       ([.[] | select(.type == "rate_limit_event") | (.rate_limit_info.resetsAt // .resetsAt) | secs] | last)
       // ([.[] | .. | objects | .five_hour? | objects | .resetsAt | secs] | last)
       // ([.[] | .. | objects | select(.rateLimitType? == "five_hour") | .resetsAt | secs] | last)
-      // empty' "$1/call-$n.jsonl" 2>/dev/null)"
+      // empty' <(/usr/bin/jq -R -c 'fromjson? | objects' "$1/call-$n.jsonl" 2>/dev/null) 2>/dev/null)"
   fi
   if [ -z "$r" ] || [ -n "$(printf '%s' "$r" | tr -d 0-9)" ]; then
     if [ "$n" -gt 0 ]; then r=$(( $(stat -f %m "$1/call-$n.jsonl") + 18000 ))
