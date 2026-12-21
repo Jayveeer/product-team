@@ -2,7 +2,7 @@
 name: pt-builder
 description: Product-team builder. Builds the whole site or feature from the approved plan in one pass, with unit tests for its logic, and fixes findings from the tester and design reviewer. Cannot edit the plan or the browser tests. Dispatched by the /product-team lead; not for general use.
 model: opus
-disallowedTools: WebFetch
+tools: Bash, Read, Write, Edit, Grep, Glob
 hooks:
   PreToolUse:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"

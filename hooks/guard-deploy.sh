@@ -61,6 +61,10 @@ gd_push_check() {
   done
   cur="$(git -C "$dir" branch --show-current 2>/dev/null)"
   # specs[0] is the remote; the rest are refspecs.
+  a="$(printf '%s' "${specs[0]:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$a" in
+    *heroku* | *dokku* | prod | prod[-_]* | production* | live | live[-_]* | deploy*) gd_block "git push ${specs[0]}" ;;
+  esac
   i=1
   while [ "$i" -lt "$pos" ]; do
     spec="${specs[$i]#+}"
@@ -84,6 +88,23 @@ gd_push_check() {
   fi
 }
 
+# gd_cmd_pos <i> <words...>: 0 if word i can be the command itself: first in the
+# segment, or preceded only by VAR=x, options and wrappers (npx, sudo, bash -c).
+gd_cmd_pos() {
+  local i="$1" k w
+  shift
+  local V=("$@")
+  for ((k = 0; k < i; k++)); do
+    w="${V[$k]##*/}"
+    case "$w" in
+      *=* | -* | npx | bunx | pnpx | dlx | exec | x | pnpm | yarn | bun | npm | sudo | env | command | nohup | time | nice | xargs | eval | \
+        bash | sh | zsh | dash | then | do | else | if | "!" | "{") ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
 # gd_check_segment <dir> <words...>
 gd_check_segment() {
   local dir="$1" i n w name j k sub a env_ok gdir
@@ -94,12 +115,50 @@ gd_check_segment() {
     w="${W[$i]}"
     name="${w##*/}"
     case "$w" in @*) name="$w" ;; *) name="${name%%@*}" ;; esac
+    # Deploy tools whose names are also ordinary words, or whose every use is a
+    # deploy, count only where a command can start.
+    if gd_cmd_pos "$i" "${W[@]}"; then
+      case "$name" in
+        surge | ssh | scp | sftp | lftp | ftp) gd_block "$name" ;;
+        rsync | rclone)
+          for ((j = i + 1; j < n; j++)); do
+            case "${W[$j]}" in -*) ;; *:*) gd_block "$name ${W[$j]}" ;; esac
+          done ;;
+        fly | flyctl | railway | serverless | sls | cdk | sst | amplify | eb | gcloud | az | dokku | kamal | cap | \
+          ansible-playbook)
+          for ((j = i + 1; j < n; j++)); do
+            case "${W[$j]}" in deploy | up | publish | redeploy | launch | release | production) gd_block "$name ${W[$j]}" ;; esac
+          done
+          [ "$name" = ansible-playbook ] && gd_block "$name" ;;
+        aws | gsutil)
+          for ((j = i + 1; j < n; j++)); do
+            case "${W[$j]}" in
+              sync | rsync | cp | mv | rm | deploy | put-object | create-deployment | start-deployment | update-function-code | update-service)
+                gd_block "$name ${W[$j]}" ;;
+            esac
+          done ;;
+        heroku)
+          for ((j = i + 1; j < n; j++)); do
+            case "${W[$j]}" in container:release | releases:* | pipelines:promote | builds:create) gd_block "heroku ${W[$j]}" ;; esac
+          done ;;
+        npm | pnpm | yarn | bun)
+          for ((j = i + 1; j < n; j++)); do
+            a="${W[$j]}"
+            case "$a" in
+              -m | --message) break ;;
+              *preview* | *staging* | *dry-run*) ;;
+              deploy | deploy[:_-]* | *[:_-]deploy | *[:_-]deploy[:_-]* | publish | publish[:_-]* | release | release[:_-]*)
+                gd_block "$name $a" ;;
+            esac
+          done ;;
+      esac
+    fi
     case "$name" in
       vercel | vc)
         for ((j = i + 1; j < n; j++)); do
           a="${W[$j]}"
           case "$a" in
-            --prod | --prod=* | --production | --production=* | --target=production | promote | rollback | alias)
+            --prod | --prod=* | --production | --production=* | --target=production | promote | rollback | alias | redeploy)
               gd_block "vercel $a" ;;
             --target) [ "${W[$((j + 1))]:-}" = production ] && gd_block "vercel --target production" ;;
           esac
@@ -148,6 +207,8 @@ gd_check_segment() {
               for ((k = j + 1; k < n; k++)); do
                 case "${W[$k]}" in merge | */merge | */merge\?*) gd_block "gh ${W[$j]} ${W[$k]}" ;; esac
               done ;;
+            workflow | release)
+              case "${W[$((j + 1))]:-}" in run | create) gd_block "gh ${W[$j]} ${W[$((j + 1))]}" ;; esac ;;
           esac
         done ;;
       gh-pages) gd_block "gh-pages" ;;
@@ -196,7 +257,7 @@ gd_main() {
   local bsnl=$'\\\n'
   flat="$(printf '%s' "${cmd//"$bsnl"/}" | tr -d '"\047\\' | tr '[:upper:]' '[:lower:]')"
   case "$flat" in
-    *api.render.com/deploy* | *api.vercel.com/v1/integrations/deploy* | *api.netlify.com/build_hooks*)
+    *api.render.com/deploy* | *api.vercel.com/v1/integrations/deploy* | *api.netlify.com/build_hooks* | *api.vercel.com/*deployments*)
       gd_block "deploy hook URL" ;;
     *api.github.com*merge* | *api.github.com*refs/heads/main* | *api.github.com*refs/heads/master*)
       gd_block "GitHub API merge/ref update" ;;

@@ -50,7 +50,7 @@ tools: Read, Grep, Glob, Bash, SendMessage
 disallowedTools: Edit, Write, MultiEdit, NotebookEdit
 $(hooks_block "$GD")"
   agent "$d" pt-builder "model: opus
-disallowedTools: WebFetch
+tools: Bash, Read, Write, Edit, Grep, Glob
 $(hooks_block "$PP
 $GD" "$RG")"
 }
@@ -75,6 +75,24 @@ d="$tmp/good"
 good_set "$d"
 run_lint "$d"
 assert_eq 0 "$RC" "valid set passes ($OUT)"
+
+echo "every agent needs a fixed, guarded tool list"
+d="$tmp/builder-inherit"
+good_set "$d"
+agent "$d" pt-builder "model: opus
+disallowedTools: WebFetch
+$(hooks_block "$PP
+$GD" "$RG")"
+expect_violation "$d" "builder inheriting all tools" "no tools: list"
+for t in Skill Agent Monitor mcp__claude_ai_Vercel__create_deployment "*"; do
+  d="$tmp/builder-extra"
+  good_set "$d"
+  agent "$d" pt-builder "model: opus
+tools: Bash, Read, $t
+$(hooks_block "$PP
+$GD" "$RG")"
+  expect_violation "$d" "builder with $t" "not on the guarded list"
+done
 
 echo "reviewer with Edit allowed"
 d="$tmp/rev-edit"
@@ -109,7 +127,7 @@ echo "builder without require-green"
 d="$tmp/builder-nogreen"
 good_set "$d"
 agent "$d" pt-builder "model: opus
-disallowedTools: WebFetch
+tools: Bash, Read, Write, Edit, Grep, Glob
 $(hooks_block "$PP
 $GD")"
 expect_violation "$d" "builder without require-green" "require-green"
@@ -184,7 +202,7 @@ DREV_PP="PT_ALLOW_ONLY='.product-team/design-review/**' $PP"
 d="$tmp/design-good"
 good_set "$d"
 agent "$d" pt-designer "model: opus
-tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+tools: Read, Grep, Glob, Write, Bash, WebSearch
 $(hooks_block "$DESIGNER_PP
 $GD")"
 agent "$d" pt-design-reviewer "model: opus
@@ -197,27 +215,27 @@ assert_eq 0 "$RC" "valid designer + design-reviewer pass ($OUT)"
 d="$tmp/designer-noallow"
 good_set "$d"
 agent "$d" pt-designer "model: opus
-tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+tools: Read, Grep, Glob, Write, Bash, WebSearch
 $(hooks_block "$PP
 $GD")"
 expect_violation "$d" "designer without PT_ALLOW_ONLY" "pt-designer"
 d="$tmp/designer-nopp"
 good_set "$d"
 agent "$d" pt-designer "model: opus
-tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+tools: Read, Grep, Glob, Write, Bash, WebSearch
 $(hooks_block "$GD")"
 expect_violation "$d" "designer without protect-paths" "PT_ALLOW_ONLY"
 d="$tmp/designer-nogitdeny"
 good_set "$d"
 agent "$d" pt-designer "model: opus
-tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+tools: Read, Grep, Glob, Write, Bash, WebSearch
 $(hooks_block "PT_ALLOW_ONLY='.product-team/design.md' $PP
 $GD")"
 expect_violation "$d" "designer without PT_GIT_DENY add/commit" "PT_GIT_DENY"
 d="$tmp/designer-appcode"
 good_set "$d"
 agent "$d" pt-designer "model: opus
-tools: Read, Grep, Glob, Write, Bash, Skill, WebSearch
+tools: Read, Grep, Glob, Write, Bash, WebSearch
 $(hooks_block "PT_ALLOW_ONLY='.product-team/design.md:src/**' $PP
 $GD")"
 expect_violation "$d" "designer allowed outside .product-team/" "pt-designer"

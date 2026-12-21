@@ -144,4 +144,16 @@ assert_eq 0 "$?" "non-Bash tool allowed"
 out="$(printf '%s' 'not json' | /bin/bash "$hook" 2>&1)"
 assert_eq 2 "$?" "bad JSON fails closed"
 
+echo "-- other hosts and deploy scripts (final review)"
+for c in 'npm run deploy' 'pnpm deploy' 'yarn deploy:prod' 'bun run site:deploy' 'npm publish' 'CI=1 npm run -s deploy' \
+  'fly deploy' 'flyctl deploy --now' 'surge dist example.com' 'npx surge dist' 'railway up' 'aws s3 sync dist s3://site' \
+  'rsync -az dist/ me@host:/var/www' 'scp -r dist me@host:/var/www' 'git push heroku pt/x' 'git push production pt/x' \
+  'vercel redeploy abc' 'gh workflow run deploy.yml' 'npx sst deploy' 'bash -c "npm run deploy"' 'cd x && fly deploy'; do
+  blocked "$c"
+done
+for c in 'npm test' 'npm run deploy:preview' 'npm run build && npm start' 'git commit -m "handle a surge in bookings, deploy notes"' \
+  'rsync -a public/ dist/' 'npm i -D vitest' 'grep -rn deploy README.md' 'npx playwright test' 'git commit -m "add npm publish note"'; do
+  allowed "$c"
+done
+
 finish_tests

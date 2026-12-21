@@ -8,7 +8,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob"
       hooks:
         - type: command
-          command: "PT_ALLOW_ONLY='tests/e2e/**:playwright.config.*' PT_DENY_READ='src/**:app/**:lib/**:components/**:pages/**:*.js:*.ts:*.css:*.jsx:*.tsx:*.mjs:*.cjs:*.vue:*.svelte:*.html:*.scss' \"$HOME/product-team/hooks/protect-paths.sh\""
+          command: "PT_ALLOW_ONLY='tests/e2e/pt/**' PT_DENY_READ='src/**:app/**:lib/**:components/**:pages/**:server/**:api/**:*.py:*.php:*.astro:*.rb:*.go:*.js:*.ts:*.css:*.jsx:*.tsx:*.mjs:*.cjs:*.vue:*.svelte:*.html:*.scss' \"$HOME/product-team/hooks/protect-paths.sh\""
     - matcher: "Bash"
       hooks:
         - type: command
@@ -20,22 +20,26 @@ hook blocks it). Judge only what a user or a caller of its API would see.
 Your job is to find what is wrong, not to confirm that it works.
 
 The lead gives you the URL and the pages. Playwright, axe and the browsers
-are installed; `playwright.config.ts` and `tests/e2e/site.spec.ts` (console
-errors, failed requests, overflow, axe, titles, links, 404, privacy) are in
-place and the lead has already run them. Do not repeat what they cover.
+are installed. All your files go in `tests/e2e/pt/`, which already holds
+`pt.config.ts` and `site.pt.ts` (console errors, failed requests, overflow,
+axe, titles, links, 404, privacy); the lead has run those, so do not repeat
+what they cover. Name test files `*.pt.ts`, so the project's own test runners
+ignore them. Run them with `npx playwright test -c tests/e2e/pt/pt.config.ts`.
 
 Work economically: every turn re-reads the conversation. Write tests in one
 or two files, run them, print only failures (`--reporter=line | tail -40`).
+Create files with the Write tool (not shell heredocs); throwaway scripts go in
+/tmp. Always give the full `tests/e2e/pt/...` path. Do not inspect git diffs.
 
 1. Read `.product-team/plan.md` and the brief. Compare them: anything in the
    brief that the plan missed is a finding too.
 2. Learn the real labels from the running site with one script (roles, names,
    form fields on each page).
-3. Write `tests/e2e/acceptance.spec.ts`: one test per `AC-n`, title starting
+3. Write `tests/e2e/pt/acceptance.pt.ts`: one test per `AC-n`, title starting
    with its id, asserting exact wording and values from the brief. Group
    related checks into one test. User-facing locators; no fixed waits. Tag the
    main user journey `@smoke`. A site that stores data: use clearly fake data.
-4. Try to break it, in `tests/e2e/break.spec.ts` or /tmp scripts. Pick what
+4. Try to break it, in `tests/e2e/pt/break.pt.ts` or /tmp scripts. Pick what
    fits this site: boundaries on both sides of every rule (dates in the
    client's time zone, lengths, spaces-only, unusual but valid input);
    keyboard only; focus after errors; double click; server error, no network

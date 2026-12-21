@@ -9,6 +9,8 @@
 #                    inside these (project-root relative). Replaces the default
 #                    PT_PROTECT list (an explicit PT_PROTECT still applies too).
 #                    Set but empty = no writes inside the project at all.
+#                    Write/Edit outside the project is allowed only in a temp
+#                    folder (/tmp, $TMPDIR).
 #                    Bash: a command with a write form is blocked when it names
 #                    a project path outside the globs (paths outside the
 #                    project, e.g. /tmp, stay allowed).
@@ -21,7 +23,10 @@
 #                    the file name at any depth (`*.js`); PT_ALLOW_ONLY globs
 #                    are exempt. Grep/Glob and recursive Bash searches (grep -r,
 #                    rg, find, ...) over a directory that may hold denied files
-#                    are blocked too.
+#                    are blocked too, and so are git commands that print
+#                    source (show, blame, diff without --stat, log -p).
+#                    Text that a heredoc only writes to a file is not judged
+#                    (the Write tool's text is not either).
 # Exit:  2 + stderr "pt: <path> is protected for this role" (or "... is not
 #        readable for this role ...") when blocked; 0 otherwise.
 #
@@ -299,24 +304,26 @@ pt_slash_only() {
 # `| /bin/zsh`), and an unquoted backslash escapes the next character (so
 # `node -e \"x; cp x / \"` is not code in quotes).
 # Quotes are respected; everything else is kept as is.
+# pt_strip_code <cmd> heredoc: blank only heredoc bodies that `cat` or `tee`
+# writes out (`cat > /tmp/x.mjs <<EOF`); inline code and other bodies stay.
 pt_strip_code() {
   # Output piped into a shell runs as commands: blank nothing.
   if printf '%s' "$1" | grep -qE '\|[[:space:]]*([^|;&[:space:]]+[[:space:]]+)*([^|;&[:space:]]*/)?(bash|sh|zsh|dash|ksh)([[:space:];&|]|$)'; then
     printf '%s' "$1"
     return 0
   fi
-  printf '%s' "$1" | awk 'BEGIN { RS = "\001" }
+  printf '%s' "$1" | awk -v only="${2:-}" 'BEGIN { RS = "\001" }
     function basename(x) { sub(/^.*\//, "", x); return x }
     function endword(   b, d) {
       if (w == "") return
       b = w; gsub(/["\047\\]/, "", b)
       if (hdnext) {
-        d = b; sub(/^-/, "", d); hdel = d; hdnext = 0; hdshell = (cmd ~ /^(bash|sh|zsh|dash|ksh)$/)
+        d = b; sub(/^-/, "", d); hdel = d; hdnext = 0; hdshell = (cmd ~ /^(bash|sh|zsh|dash|ksh)$/ || (only != "" && cmd !~ /^(cat|tee)$/))
         out = out w
       } else if (code) { out = out "CODE"; code = 0 }
       else {
         if (cmd == "" && b !~ /=/ && b !~ /^(sudo|env|command|exec|nohup|time|nice)$/) cmd = basename(b)
-        else if (cmd ~ /^(node|deno|bun|python[0-9.]*|perl|ruby|php)$/ && b ~ /^(-e|-c|-p|-E|--eval|--print|-ne|-pe|-lne|-lpe)$/) code = 1
+        else if (only == "" && cmd ~ /^(node|deno|bun|python[0-9.]*|perl|ruby|php)$/ && b ~ /^(-e|-c|-p|-E|--eval|--print|-ne|-pe|-lne|-lpe)$/) code = 1
         out = out w
       }
       w = ""
@@ -645,6 +652,18 @@ EOF
   return 1
 }
 
+# 0 if <abs> is a scratch file: under a temp folder and, links resolved,
+# outside the project.
+pt_scratch() {
+  local a="$1" p t
+  [ -z "$(pt_root_forms "$a")" ] || return 1
+  [ -L "$a" ] && return 1
+  p="$(pt_phys "$a")"
+  t="${TMPDIR:-/tmp}"; t="${t%/}"
+  case "$p" in /tmp/* | /private/tmp/* | "$t"/* | "/private$t"/*) return 0 ;; esac
+  return 1
+}
+
 # --- PT_DENY_READ mode -----------------------------------------------------
 pt_block_read() {
   echo "pt: $1 is not readable for this role (judge the product through the browser, not its source)" >&2
@@ -719,6 +738,50 @@ EOF
   return 1
 }
 
+# Echo a git command that prints source files (show, blame, diff, log -p, ...).
+# Summaries (--stat, --name-only, ...) are fine, and so is one that names only
+# paths inside PT_ALLOW_ONLY or .product-team/.
+pt_bash_git_source() {
+  local w state="" sub="" prints=0 sum=0 other=0 paths=0 skip=0 p
+  while IFS= read -r w; do
+    if [ "$w" = ";" ]; then
+      if [ "$prints" = 1 ] && [ "$sum" = 0 ] && { [ "$paths" = 0 ] || [ "$other" = 1 ]; }; then
+        printf 'git %s' "$sub"; return 0
+      fi
+      state=""; sub=""; prints=0; sum=0; other=0; paths=0; skip=0; continue
+    fi
+    case "$state" in
+      "") [ "${w##*/}" = git ] && state=git ;;
+      git)
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$w" in
+          -C | -c | --git-dir | --work-tree | --namespace) skip=1 ;;
+          -*) ;;
+          *)
+            sub="$w"; state=args
+            case "$sub" in
+              show | blame | annotate | diff | cat-file | archive | format-patch | diff-tree | difftool) prints=1 ;;
+            esac ;;
+        esac ;;
+      args)
+        case "$w" in
+          -p | -u | --patch | -U* | --unified* | -L* | --cc)
+            case "$sub" in log | stash | reflog | whatchanged) prints=1 ;; esac ;;
+          --stat | --stat=* | --shortstat | --numstat | --name-only | --name-status | --summary | -s | --no-patch) sum=1 ;;
+          -*) ;;
+          *)
+            p="${w#*:}"
+            if pt_match "$p" "${PT_ALLOW_ONLY:-}:.product-team/**"; then paths=1
+            elif [ "$p" != "$w" ] || [ -e "$PT_ROOT/$p" ]; then other=1; fi ;;
+        esac ;;
+    esac
+  done <<EOF
+$(pt_bash_words "$1")
+;
+EOF
+  return 1
+}
+
 # Bash: echo the first token that reads a denied path. Any command naming a
 # denied path is blocked (cat, head, less, git show HEAD:x, node -e ...), and
 # recursive searches (grep -r, rg, ag, ack, find, tree, ls -R, git grep) are
@@ -748,6 +811,10 @@ $(pt_bash_words "$cmd")
 EOF
   while IFS= read -r t; do
     case "$t" in "" | -* | *://* | *'$'*) continue ;; esac
+    # `playwright test acceptance.pt.ts`: a bare name there filters test files.
+    case "$cmd" in
+      *"playwright test"*) case "$t" in */*) ;; *) [ -e "$PT_CWD/$t" ] || continue ;; esac ;;
+    esac
     while IFS= read -r p; do
       [ -n "$p" ] || continue
       abs="$(pt_abs "$p" "$PT_CWD")"
@@ -863,6 +930,8 @@ pt_main() {
     if [ "$tool" = Bash ]; then
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       cmd="$(pt_strip_cd_root "$cmd")"
+      cmd="$(pt_strip_code "$cmd" heredoc)"
+      hit="$(pt_bash_git_source "$cmd")" && pt_block_read "$hit"
       hit="$(pt_bash_read_hit "$cmd")" && pt_block_read "$hit"
     fi
   fi
@@ -878,12 +947,18 @@ pt_main() {
       done <<EOF
 $(pt_rel_forms "$abs")
 EOF
-      if pt_allow_set && ! pt_write_allowed "$abs"; then pt_block "$path"; fi
+      if pt_allow_set && ! pt_write_allowed "$abs" && ! pt_scratch "$abs"; then pt_block "$path"; fi
       ;;
     Bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       [ -n "$cmd" ] || exit 0
       cmd="$(pt_strip_cd_root "$cmd")"
+      # `for p in / /about; do curl ...$p`: the list is web paths. Dropped only
+      # when nothing in the command could delete or overwrite files with it.
+      if printf '%s' "$cmd" | grep -qE '\bfor [A-Za-z_]+ in ' && printf '%s' "$cmd" | grep -qw curl \
+        && ! printf '%s' "$cmd" | grep -qE '(^|[^A-Za-z_-])(rm|rmdir|unlink|shred|mv|cp|ln|install|rsync|dd|tee|truncate|touch|ditto|chmod|chown|mkdir|sed|find|tar|unzip|eval|bash|sh|zsh|xargs|python3?|node|perl|ruby|php|git)([^A-Za-z_-]|$)'; then
+        cmd="$(printf '%s' "$cmd" | sed -E 's/(for [A-Za-z_]+ in )[^;]*;/\1:;/g')"
+      fi
       if pt_bash_integrity_snapshot "$cmd"; then
         echo "pt: integrity snapshots are lead-only" >&2
         exit 2
@@ -893,7 +968,7 @@ EOF
         hit="$(pt_bash_protected_token "$cmd")" && pt_block "$hit"
         hit="$(pt_bash_runs_hit "$cmd")" && pt_block "$hit"
         if pt_allow_set; then
-          hit="$(pt_bash_outside_allow "$cmd")" && pt_block "$hit"
+          hit="$(pt_bash_outside_allow "$(pt_strip_code "$cmd" heredoc)")" && pt_block "$hit"
         fi
       fi
       hit="$(pt_bash_tool_rewrite "$cmd")" && pt_block "$hit"

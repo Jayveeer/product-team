@@ -9,6 +9,8 @@
 #   - YAML frontmatter present; `name` = file name without .md, starts `pt-`;
 #     `description` non-empty; `permissionMode` not used (ignored when the main
 #     session is in auto/acceptEdits, so it must not carry safety).
+#   - every agent: a `tools:` list with only tools the hooks can watch or that
+#     cannot deploy (no `*`, Skill, Agent, Monitor or MCP tools).
 #   - every agent: guard-deploy.sh as a PreToolUse hook whose matcher covers Bash.
 #   - pt-reviewer, pt-security, pt-release: Edit, Write, MultiEdit, NotebookEdit
 #     not available (absent from `tools`, or disallowed when `tools` is absent).
@@ -186,6 +188,20 @@ for f in "${files[@]}"; do
   hooks="$(fm_hooks "$fm")"
   tools="$(fm_list "$fm" tools)"
   denied="$(fm_list "$fm" disallowedTools)"
+
+  # Fixed tool list: an inherited tool (e.g. a Vercel MCP deploy) has no guard.
+  if [ -z "$tools" ]; then
+    bad "$label" "no tools: list (the agent would inherit every tool, deploy tools included)"
+  else
+    while IFS= read -r t; do
+      case "$t" in
+        Bash | Read | Write | Edit | MultiEdit | NotebookEdit | Grep | Glob | WebSearch | SendMessage) ;;
+        *) bad "$label" "tool '$t' is not on the guarded list" ;;
+      esac
+    done <<EOF
+$tools
+EOF
+  fi
 
   # guard-deploy on PreToolUse covering Bash
   gd=0
