@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: /bin/bash tests/run.sh tests/test_*.sh
-      - run: /bin/bash scripts/lint-agents.sh
+      - run: /bin/bash scripts/lint-agents.sh agents
   benchmark:
     name: benchmark harness
     runs-on: macos-latest
@@ -28,4 +28,4 @@ jobs:
           node-version: 22
       - run: npm ci && npx playwright install webkit chromium firefox
         working-directory: bench/judge
-      - run: /bin/bash tests/run.sh tests/bench_test.sh
+      - run: /bin/bash tests/run.sh tests/bench_*.sh

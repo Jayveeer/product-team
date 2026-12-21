@@ -27,7 +27,7 @@ No test calls Claude or costs money.
 ## What to know for each area
 
 - **Hooks and scripts** must work in macOS's bash 3.2: no associative arrays, no `mapfile`, no GNU-only flags. Every behaviour change needs a test. For a hook, include one command that must be blocked and a similar one that must be allowed.
-- **Agents and the skill** should stay short, because agents re-read their instructions on every turn. Run `bash scripts/lint-agents.sh`. Say in the pull request what went wrong before your change, or what you tried it on.
+- **Agents and the skill** should stay short, because agents re-read their instructions on every turn. Run `bash scripts/lint-agents.sh agents`. Say in the pull request what went wrong before your change, or what you tried it on.
 - **New agents** need a strong case. This project went from nine to a handful because the extra ones cost more and found nothing more.
 - **Benchmark jobs** need a brief, hidden tests, and proof that the tests fail on an empty or broken site. The existing judge files are fingerprinted in `bench/judge.sha256`; don't change them in the same pull request as anything else.
 - **Benchmark results** are welcome whoever wins. Include the setup, model, date, number of runs, cost, and anything you corrected after seeing scores.

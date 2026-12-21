@@ -135,6 +135,9 @@ async function go(page, url) {
       return status;
     }
     if (attempt === 1) console.error(`design-shots: ${url}: no usable response (status ${status === null ? 'none' : status}); retry`);
+    // drop the pending navigation: it would abort the retry, and page.evaluate
+    // (which has no timeout) would wait for it forever
+    try { await page.goto('about:blank', { timeout: 5000 }); } catch { /* keep going */ }
   }
   await settle(page);
   return null;
