@@ -77,3 +77,41 @@ Its kit checks for the 404 home link that superpowers-only missed (already in
 the older finish-line list), and its builder is told to answer on both
 localhost and 127.0.0.1. It is still one job and one build. Only a different
 job would show whether the gain holds. Gates were again automatic.
+
+# Different job: planted bugs in an existing café site (r6, 2026-12-21)
+
+Slim team (4d35267, unchanged since r5) against plain Claude. Ten planted bugs,
+three reported by the client, plus a new events filter. One build each.
+
+| Setup | Hidden tests | Planted bugs fixed | Checklist | Bugs found by reviewer | Design /100 | Cost (USD) | Time |
+|---|---|---|---|---|---|---|---|
+| slim team | 28/28 | 10/10 | 4/4 | 1 minor | 65.0 (67, 63) | 5.89 | 28 min |
+| plain-claude | 28/28 | 10/10 | 2/3 | 0 | 57.5 (58, 57) | 1.08 | 2 min |
+
+Hidden results are from three repeat runs with the corrected tests; all agreed.
+
+- **The planted bugs did not separate them.** Both found and fixed all ten.
+- **Plain Claude's phone menu hides the prices.** It made the tables scroll
+  sideways, so descriptions are cut off and prices are off-screen. The slim
+  team's tables fit. This is the main visible difference.
+- Plain Claude's checklist miss: Lighthouse performance 89 on the events page
+  (90 needed). It has no test script, so that item does not apply.
+- **The slim team added "(inc. GST)" to the estimate**, which the client never
+  said. An unrequested tax claim is a real fault. Its instructions now forbid
+  this (changed after the run, so not tested here).
+- The slim team told the owner that contact messages are never delivered to
+  the café. Plain Claude did not say so.
+- The slim team's site was reviewed three times because of scorer reruns. One
+  reviewer found a bug (a missing address inside a folder shows an unstyled
+  404 with broken links); the other two found none.
+
+## Scorer corrections in this round
+1. Slim team first got 0/28: its server always uses port 8000 and the scorer
+   asked for another. The scorer now finds the port a site listens on.
+2. Plain Claude first got 23/28: the filter test rejected "✓ All". Symbols
+   around a label are now accepted.
+3. Slim team then got 26/28: the test needed the exact text "Estimated total:".
+   Words before the colon are now accepted.
+
+Tests 2 and 3 were loosened after seeing results, once for each side. Control:
+the original broken site still scores 6/28 and 0/10 with the final tests.

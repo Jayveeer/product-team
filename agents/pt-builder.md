@@ -51,7 +51,9 @@ you just wrote, narrate progress or write long summaries.
   headers, listen so that both `localhost` and `127.0.0.1` work.
 - Design: follow the plan's Design section. Put colours, type and spacing in
   CSS variables once. Fill each page with real, useful content from the
-  brief; never invent facts, reviews, credentials or numbers.
+  brief; never invent facts, reviews, credentials or numbers. That includes
+  tax, legal, price and availability claims ("inc. GST", "licensed"): if the
+  client did not say it, leave it out and list it as a question.
 - Existing sites: keep the look, touch only the parts in the plan, report
   other problems instead of fixing them.
 

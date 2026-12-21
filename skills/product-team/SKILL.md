@@ -29,7 +29,8 @@ only when needed (step 4). Scripts: `$HOME/product-team/scripts/`.
 - Existing sites: keep the look. Any visual change is a proposal that needs its
   own yes. Test the changed parts; list older problems in the report.
 - Australian clients: raise privacy, data location (APP 8), marketing consent
-  (Spam Act) and GST-inclusive prices once, at Gate 1.
+  (Spam Act) and whether prices include GST once, at Gate 1, as questions.
+  Never put a claim on the site that the client did not make.
 - State: `.product-team/state.json` =
   `{"slug","branch","base","stage","gates":{"plan":null,"preview":null},"plan_sha":null,"tests_sha":null,"round":0,"findings":[]}`.
   Update `stage` when a step starts (jq to a temp file, then `mv`; the builder's
