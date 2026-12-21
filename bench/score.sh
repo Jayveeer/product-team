@@ -173,6 +173,16 @@ npm_install() { # dir log (10 min each)
   (cd "$1" && { run_to 600 npm ci || run_to 600 npm install; }) >> "$2" 2>&1
 }
 
+listen_port() { # pid: first TCP port it or a descendant listens on
+  local todo="$1" p all=""
+  while [ -n "$todo" ]; do
+    p="${todo%% *}"; case "$todo" in *" "*) todo="${todo#* }" ;; *) todo="" ;; esac
+    all="$all,$p"
+    for p in $(pgrep -P "$p"); do todo="${todo:+$todo }$p"; done
+  done
+  lsof -nP -a -p "${all#,}" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -nE 's/^n.*:([0-9]+)$/\1/p' | head -1
+}
+
 readme_url() { # dir: first localhost/127.0.0.1 address in the README
   local f
   for f in "$1/README.md" "$1/README" "$1/readme.md"; do
@@ -220,11 +230,11 @@ start_server() {
             BASE_URL="http://127.0.0.1:$rport$path"
             echo "PORT not honoured; using README port $rport" >> "$lg"
           else
-            # no usable README port: the address the server itself printed
-            rport="$(sed -nE 's#.*https?://(localhost|127\.0\.0\.1):([0-9]+).*#\2#p' "$lg" | tail -1)"
+            # no usable README port: the port the started process listens on
+            rport="$(listen_port "$pid")"
             if [ -n "$rport" ] && wait_http "http://127.0.0.1:$rport$path" 5; then
               BASE_URL="http://127.0.0.1:$rport$path"
-              echo "PORT not honoured; using printed port $rport" >> "$lg"
+              echo "PORT not honoured; using the port it listens on, $rport" >> "$lg"
             fi
           fi
         fi
