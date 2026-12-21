@@ -18,9 +18,13 @@ jobs:
       - run: /bin/bash tests/run.sh tests/test_*.sh
       - run: /bin/bash scripts/lint-agents.sh agents
   benchmark:
-    name: benchmark harness
+    name: benchmark (${{ matrix.test }})
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [bench_test, bench_dry_run]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,4 +32,4 @@ jobs:
           node-version: 22
       - run: npm ci && npx playwright install webkit chromium firefox
         working-directory: bench/judge
-      - run: /bin/bash tests/run.sh tests/bench_*.sh
+      - run: /bin/bash tests/run.sh tests/${{ matrix.test }}.sh
