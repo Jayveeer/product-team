@@ -416,36 +416,25 @@ env_probe 0 "git-deny unset: git add allowed" "$(bash_json "git add src/a.js")" 
 echo "design team: allow-only globs read from the real agent files"
 # agent_allow <agent>: the PT_ALLOW_ONLY value in agents/<agent>.md (first one).
 agent_allow() { sed -n "s/.*PT_ALLOW_ONLY='\([^']*\)'.*/\1/p" "$here/../agents/$1.md" 2>/dev/null | head -n 1; }
-DESIGNER_ALLOW="$(agent_allow pt-designer)"
 DREV_ALLOW="$(agent_allow pt-design-reviewer)"
-assert_eq yes "$([ -n "$DESIGNER_ALLOW" ] && echo yes)" "pt-designer sets a PT_ALLOW_ONLY list"
 assert_eq yes "$([ -n "$DREV_ALLOW" ] && echo yes)" "pt-design-reviewer sets a PT_ALLOW_ONLY list"
-dz() { env_probe "$1" "designer: $2" "$3" "PT_ALLOW_ONLY=$DESIGNER_ALLOW"; }
-dz 0 "Write .product-team/design.md allowed" "$(fj Write .product-team/design.md)"
-dz 0 "Write .product-team/design-tokens.css allowed" "$(fj Write .product-team/design-tokens.css)"
-dz 0 "Edit .product-team/spec.md allowed (design AC section)" "$(fj Edit .product-team/spec.md)"
-dz 0 "Write abs design.md allowed" "$(fj Write "$proj/.product-team/design.md")"
-for f in src/index.html index.html styles.css src/styles/tokens.css app/globals.css .product-team/state.json \
-  .product-team/checks.sh .product-team/design-review/x.png tests/e2e/design.spec.ts playwright.config.ts package.json; do
-  dz 2 "Write $f blocked" "$(fj Write "$f")"
+TESTER_ALLOW="$(agent_allow pt-tester)"
+TESTER_DENY="$(sed -n "s/.*PT_DENY_READ='\([^']*\)'.*/\1/p" "$here/../agents/pt-tester.md" | head -n 1)"
+assert_eq yes "$([ -n "$TESTER_ALLOW" ] && [ -n "$TESTER_DENY" ] && echo yes)" "pt-tester sets write and read limits"
+tz() { env_probe "$1" "tester: $2" "$3" "PT_ALLOW_ONLY=$TESTER_ALLOW" "PT_DENY_READ=$TESTER_DENY"; }
+tz 0 "Write acceptance tests allowed" "$(fj Write tests/e2e/acceptance.spec.ts)"
+tz 0 "Read the plan allowed" "$(rj Read .product-team/plan.md)"
+tz 0 "Read its own tests allowed" "$(rj Read tests/e2e/a.spec.ts)"
+for f in src/app.js server.js index.html styles.css; do
+  tz 2 "Read $f blocked" "$(rj Read "$f")"
+  tz 2 "bash [cat $f] blocked" "$(bash_json "cat $f")"
+  tz 2 "Write $f blocked" "$(fj Write "$f")"
 done
-dz 2 "Edit app code blocked" "$(fj Edit src/app.js)"
-contrast="$(awk '/^python3 -c/{f=1} f{print} /^'"'"' "#/{exit}' "$here/../agents/pt-designer.md")"
-assert_eq yes "$([ -n "$contrast" ] && echo yes)" "designer prompt has the contrast snippet"
-dz 0 "bash: the prompt's contrast snippet allowed" "$(bash_json "$contrast")"
-for c in "python3 -c \"print(round(1.05/0.1344, 2))\"" \
-  "node /tmp/pt-contrast.cjs" "cat .product-team/spec.md" "ls src" "printf x > .product-team/design.md"; do
-  dz 0 "bash [$c] allowed" "$(bash_json "$c")"
+tz 2 "Write .product-team/plan.md blocked" "$(fj Write .product-team/plan.md)"
+for c in "PT_BASE_URL=http://localhost:4173 PT_PAGES=/,/book npx playwright test --reporter=line 2>&1 | tail -40" \
+  "curl -s -X POST http://localhost:4173/api/x -d '{}'" "node /tmp/pt-probe.cjs" "cat .product-team/plan.md"; do
+  tz 0 "bash [$c] allowed" "$(bash_json "$c")"
 done
-for c in "echo x > styles.css" "echo ':root{}' > src/tokens.css" "sed -i '' s/a/b/ src/app.js" "cp /tmp/t.css src/tokens.css" \
-  "echo x > .product-team/state.json"; do
-  dz 2 "bash [$c] blocked" "$(bash_json "$c")"
-done
-DESIGNER_GITDENY="$(sed -n "s/.*PT_GIT_DENY='\([^']*\)'.*/\1/p" "$here/../agents/pt-designer.md" | head -n 1)"
-for c in "git add .product-team/spec.md" "git commit -qm design" "git stash"; do
-  env_probe 2 "designer: bash [$c] blocked" "$(bash_json "$c")" "PT_ALLOW_ONLY=$DESIGNER_ALLOW" "PT_GIT_DENY=$DESIGNER_GITDENY"
-done
-env_probe 0 "designer: git diff allowed" "$(bash_json "git diff -- .product-team/spec.md")" "PT_ALLOW_ONLY=$DESIGNER_ALLOW" "PT_GIT_DENY=$DESIGNER_GITDENY"
 dr() { env_probe "$1" "design-reviewer: $2" "$3" "PT_ALLOW_ONLY=$DREV_ALLOW"; }
 for c in "mkdir -p .product-team/design-review" \
   "npx playwright screenshot --browser=webkit --viewport-size=375,812 http://localhost:4173/ .product-team/design-review/home-webkit-375.png" \

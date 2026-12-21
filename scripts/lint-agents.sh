@@ -14,7 +14,7 @@
 #     not available (absent from `tools`, or disallowed when `tools` is absent).
 #   - pt-builder, pt-refiner: require-green.sh as a Stop/SubagentStop hook;
 #     protect-paths.sh as a PreToolUse hook.
-#   - pt-planner: protect-paths.sh with PT_ALLOW_ONLY; pt-qa: protect-paths.sh
+#   - pt-planner: protect-paths.sh with PT_ALLOW_ONLY; pt-qa, pt-tester: protect-paths.sh
 #     with PT_ALLOW_ONLY and PT_DENY_READ.
 #   - every hooks/<x>.sh a hook command names exists. `$HOME/product-team/`,
 #     `${HOME}/product-team/` and `~/product-team/` resolve to this repo (the
@@ -216,7 +216,7 @@ EOF
     pt-planner)
       has_hook "$hooks" PreToolUse hooks/protect-paths.sh PT_ALLOW_ONLY= \
         || bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY" ;;
-    pt-qa)
+    pt-qa | pt-tester)
       has_hook "$hooks" PreToolUse hooks/protect-paths.sh PT_ALLOW_ONLY= PT_DENY_READ= \
         || bad "$label" "$name needs protect-paths.sh with PT_ALLOW_ONLY and PT_DENY_READ" ;;
     pt-designer)

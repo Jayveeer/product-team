@@ -258,7 +258,7 @@ assert_eq 2 "$RC" "no agent files: exit 2"
 echo "the real agents/"
 run_lint "$here/../agents"
 assert_eq 0 "$RC" "agents/ passes the linter ($OUT)"
-for n in pt-planner pt-designer pt-builder pt-reviewer pt-design-reviewer pt-refiner pt-security pt-qa pt-release; do
+for n in pt-builder pt-tester pt-design-reviewer pt-security; do
   assert_eq 1 "$([ -f "$here/../agents/$n.md" ] && echo 1 || echo 0)" "agents/$n.md exists"
 done
 
