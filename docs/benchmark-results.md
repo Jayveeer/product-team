@@ -47,3 +47,33 @@ Claude's and level with the other two.
 - Transcript audit: no setup accessed the hidden tests or another's work.
 
 Raw data (not in git): `bench/results/r4`, `r4-plain`, `r4-rep1..3`.
+
+# Re-test: the slim team (r5, 2026-12-21)
+
+After r4 the team was cut from nine agents to three (commit 4d35267; the old
+one is tag `full-team-v1`) and built the same job again from nothing.
+
+| Setup | Hidden tests | Checklist | Bugs found by reviewer | Design /100 | Cost (USD) |
+|---|---|---|---|---|---|
+| **slim team** | 37/37 in all 4 runs | 11/11 | 1 minor | 75.0 (75, 75) | 9.36 |
+| full team | 37/37 in 4 of 5 runs | 11/11 | 0 | 73.0 | 37.07 |
+| superpowers-only | 36/37 | 11/11 | 0 | 73.5 | 7.68 |
+| dream-team | 37/37 | 11/11 | 0 | 71.5 | 19.04 |
+| plain-claude | 37/37 | 11/11 | 0 | 64.5 | 2.61 |
+
+Same quality as the full team at about a quarter of the cost; active time 36
+minutes against 158 (one usage-limit pause excluded).
+
+- The reviewer's bug: an emoji counts as 2 of the 500 characters in notes. The
+  same request sent to all five sites: only plain-claude accepts it, so three
+  r4 reviewers missed it. "Bugs found" depends on the reviewer's luck.
+- The slim team's own tester found and got fixed a real bug: a mobile number
+  containing non-breaking spaces (common when pasted) was refused. All four r4
+  sites still refuse it. We looked for it because our tester found it, so
+  this comparison favours the slim team.
+
+**Not a fair fight:** the slim team was designed after seeing the r4 results.
+Its kit checks for the 404 home link that superpowers-only missed (already in
+the older finish-line list), and its builder is told to answer on both
+localhost and 127.0.0.1. It is still one job and one build. Only a different
+job would show whether the gain holds. Gates were again automatic.
