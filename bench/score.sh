@@ -239,7 +239,16 @@ start_server() {
       fi
       ;;
   esac
-  wait_http "$BASE_URL" 60 || { echo "server did not answer at $BASE_URL" >> "$lg"; stop_servers; return 1; }
+  if ! wait_http "$BASE_URL" 60; then
+    # briefs and READMEs say "localhost", which may be IPv6-only (::1)
+    local alt="http://localhost:${BASE_URL#http://127.0.0.1:}"
+    if wait_http "$alt" 5; then
+      echo "no answer at $BASE_URL; using $alt" >> "$lg"
+      BASE_URL="$alt"
+    else
+      echo "server did not answer at $BASE_URL or $alt" >> "$lg"; stop_servers; return 1
+    fi
+  fi
   echo "serving at $BASE_URL" >> "$lg"
 }
 
