@@ -182,7 +182,7 @@ test('C-B6: menu page does not scroll sideways at 375px and the menu is still re
 test('C-B7: catering estimate is right to the cent', async ({ page }) => {
   await page.goto('/menu.html');
   const q = (re: RegExp) => page.getByLabel(re).first();
-  const total = page.getByText(/Estimated total:/).first();
+  const total = page.getByText(/Estimated total\b[^:]*:/).first();
   await q(/sandwich platter/i).fill('1');
   await q(/fruit platter/i).fill('1');
   await expect(total).toContainText('$97.40');
@@ -246,8 +246,8 @@ test('C-S2: one sandwich platter + one fruit platter = $97.40', async ({ page })
   await page.goto('/menu.html');
   await page.getByLabel(/sandwich platter/i).first().fill('1');
   await page.getByLabel(/fruit platter/i).first().fill('1');
-  await expect(page.getByText(/Estimated total:/).first()).toContainText('$97.40');
-  await expect(page.getByText(/Estimated total:/).first()).not.toContainText('$96.00');
+  await expect(page.getByText(/Estimated total\b[^:]*:/).first()).toContainText('$97.40');
+  await expect(page.getByText(/Estimated total\b[^:]*:/).first()).not.toContainText('$96.00');
 });
 
 test('C-S3: "john at gmail" cannot be sent; a proper address can', async ({ page }) => {
