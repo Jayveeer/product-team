@@ -953,11 +953,12 @@ EOF
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
       [ -n "$cmd" ] || exit 0
       cmd="$(pt_strip_cd_root "$cmd")"
-      # `for p in / /about; do curl ...$p`: the list is web paths. Dropped only
+      # `for p in / /about; do curl ...$p`: a lone / there is a web path. Dropped only
       # when nothing in the command could delete or overwrite files with it.
       if printf '%s' "$cmd" | grep -qE '\bfor [A-Za-z_]+ in ' && printf '%s' "$cmd" | grep -qw curl \
         && ! printf '%s' "$cmd" | grep -qE '(^|[^A-Za-z_-])(rm|rmdir|unlink|shred|mv|cp|ln|install|rsync|dd|tee|truncate|touch|ditto|chmod|chown|mkdir|sed|find|tar|unzip|eval|bash|sh|zsh|xargs|python3?|node|perl|ruby|php|git)([^A-Za-z_-]|$)'; then
-        cmd="$(printf '%s' "$cmd" | sed -E 's/(for [A-Za-z_]+ in )[^;]*;/\1:;/g')"
+        cmd="$(printf '%s' "$cmd" | sed -E ':a
+          s#(for [A-Za-z_]+ in ([^;]* )?)/([ ;])#\1:\3#;ta')"
       fi
       if pt_bash_integrity_snapshot "$cmd"; then
         echo "pt: integrity snapshots are lead-only" >&2

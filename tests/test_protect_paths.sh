@@ -453,7 +453,7 @@ done
 for c in "git show" "git show HEAD" "git diff main...HEAD" "git log -p" "git log --patch -3" "git blame README.md" "git show HEAD~1:menu.html" \
   "git diff -- tests/e2e/pt/a.pt.ts src/app.js" "git -C . show HEAD" "cat server/db.go" "npx playwright test; cat menu.html" \
   "node <<'EOF'${nl}require('fs').readFileSync('src/app.js')${nl}EOF" "cat > src/a.js <<'EOF'${nl}x${nl}EOF" \
-  "for p in / /x; do rm -rf \$p; curl -s http://localhost:1; done" "for p in src/a.js; do curl -s http://localhost:1 -o src/a.js; done" \
+  "for p in / /x; do rm -rf \$p; curl -s http://localhost:1; done" "for p in src/a.js; do curl -s http://localhost:1 -o \$p; done" \
   "node -e \"require('fs').readFileSync('src/app.js')\""; do
   tz 2 "bash [$c] blocked" "$(bash_json "$c")"
 done
