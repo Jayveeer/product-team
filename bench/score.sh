@@ -219,6 +219,13 @@ start_server() {
           if [ -n "$rport" ] && wait_http "http://127.0.0.1:$rport$path" 5; then
             BASE_URL="http://127.0.0.1:$rport$path"
             echo "PORT not honoured; using README port $rport" >> "$lg"
+          else
+            # no usable README port: the address the server itself printed
+            rport="$(sed -nE 's#.*https?://(localhost|127\.0\.0\.1):([0-9]+).*#\2#p' "$lg" | tail -1)"
+            if [ -n "$rport" ] && wait_http "http://127.0.0.1:$rport$path" 5; then
+              BASE_URL="http://127.0.0.1:$rport$path"
+              echo "PORT not honoured; using printed port $rport" >> "$lg"
+            fi
           fi
         fi
       else

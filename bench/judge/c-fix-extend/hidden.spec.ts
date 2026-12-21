@@ -58,7 +58,8 @@ async function shownEvents(page: Page): Promise<string[]> {
     .filter((x): x is string => !!x);
 }
 function filterControl(page: Page, name: string) {
-  const re = new RegExp(`^\\s*${name}\\s*$`, 'i');
+  // symbols around the label are fine (a CSS tick on the selected one: "✓ All"), extra words are not
+  const re = new RegExp(`^[^\\p{L}\\p{N}]*${name}[^\\p{L}\\p{N}]*$`, 'iu');
   return page
     .getByRole('main')
     .getByRole('button', { name: re })

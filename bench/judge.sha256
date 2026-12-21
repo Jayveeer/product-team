@@ -4,7 +4,7 @@
 7b0e28cd6f08c3c967af79213f23324cec86a7a6918c480bc27156732bc7b7fa  bench/judge/b-dashboard/checklist.md
 21a1f3894c92ec9acab6b507c8cee11e35ad155d128f261cd06dcd1ba5a27c24  bench/judge/b-dashboard/hidden.spec.ts
 14c5c860c4d0106b0b9e5a1b49e90b92b7e32b77fd3106ea829dc7e4d3520f3b  bench/judge/c-fix-extend/checklist.md
-fde102917081f6f21dd817e55d0bb0eefb9333996e28afe1369cb8b48a616cb4  bench/judge/c-fix-extend/hidden.spec.ts
+f661063aa7e9c2fe793a81607ce5510de50b84333c2a29b9ef63a717ca8901c7  bench/judge/c-fix-extend/hidden.spec.ts
 44ecf7d08aac82d289ccea1a984bdf70eec574626cca5d1dc4c77d5e09005018  bench/judge/c-fix-extend/judge-notes.md
 614fdddd15ef8e0bb9d80c793ce96d82031fe3ef8db15b9c94ca286102b3f26c  bench/judge/c-fix-extend/planted-bugs.md
 864126991152fbb7ab436df47d0b91802e2e198a98f93557438d5e7adbc149b4  bench/judge/package-lock.json
