@@ -1,7 +1,9 @@
 # The finish line
 
 A site is production ready only when each item is proven by a command run in
-this job, or the approved plan says why it does not apply.
+this job, or the approved plan says why it does not apply. On an existing site,
+problems saved in `.product-team/baseline.txt` before the build are reported,
+not blocking.
 
 | # | Item | Proof |
 |---|---|---|

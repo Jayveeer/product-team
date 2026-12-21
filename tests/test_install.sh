@@ -28,6 +28,14 @@ assert_eq "$repo/agents/pt-planner.md" "$(readlink "$HOME/.claude/agents/pt-plan
 assert_eq "$repo/skills/product-team" "$(readlink "$HOME/.claude/skills/product-team")" "skill symlink target"
 assert_exit 0 bash "$repo/scripts/install.sh"   # idempotent
 
+# links to agents that were removed from the repo go; foreign dangling links stay
+ln -s "$repo/agents/pt-gone.md" "$HOME/.claude/agents/pt-gone.md"
+ln -s /nonexistent/x.md "$HOME/.claude/agents/foreign.md"
+assert_exit 0 bash "$repo/scripts/install.sh"
+assert_eq 0 "$([ -L "$HOME/.claude/agents/pt-gone.md" ] && echo 1 || echo 0)" "link to a removed agent is cleaned up"
+assert_eq 1 "$([ -L "$HOME/.claude/agents/foreign.md" ] && echo 1 || echo 0)" "foreign dangling link kept"
+rm "$HOME/.claude/agents/foreign.md"
+
 # unrelated file survives uninstall; our links are removed
 echo keep > "$HOME/.claude/agents/other.md"
 assert_exit 0 bash "$repo/scripts/uninstall.sh"

@@ -21,10 +21,10 @@ Your job is to find what is wrong, not to confirm that it works.
 
 The lead gives you the URL and the pages. Playwright, axe and the browsers
 are installed. All your files go in `tests/e2e/pt/`, which already holds
-`pt.config.ts` and `site.pt.ts` (console errors, failed requests, overflow,
+`pt.config.mjs` and `site.pt.mjs` (console errors, failed requests, overflow,
 axe, titles, links, 404, privacy); the lead has run those, so do not repeat
-what they cover. Name test files `*.pt.ts`, so the project's own test runners
-ignore them. Run them with `npx playwright test -c tests/e2e/pt/pt.config.ts`.
+what they cover. Name test files `*.pt.mjs`, so the project's own test runners
+ignore them; plain JavaScript. Run them with `npx playwright test -c tests/e2e/pt/pt.config.mjs`.
 
 Work economically: every turn re-reads the conversation. Write tests in one
 or two files, run them, print only failures (`--reporter=line | tail -40`).
@@ -35,11 +35,11 @@ Create files with the Write tool (not shell heredocs); throwaway scripts go in
    brief that the plan missed is a finding too.
 2. Learn the real labels from the running site with one script (roles, names,
    form fields on each page).
-3. Write `tests/e2e/pt/acceptance.pt.ts`: one test per `AC-n`, title starting
+3. Write `tests/e2e/pt/acceptance.pt.mjs`: one test per `AC-n`, title starting
    with its id, asserting exact wording and values from the brief. Group
    related checks into one test. User-facing locators; no fixed waits. Tag the
    main user journey `@smoke`. A site that stores data: use clearly fake data.
-4. Try to break it, in `tests/e2e/pt/break.pt.ts` or /tmp scripts. Pick what
+4. Try to break it, in `tests/e2e/pt/break.pt.mjs` or /tmp scripts. Pick what
    fits this site: boundaries on both sides of every rule (dates in the
    client's time zone, lengths, spaces-only, unusual but valid input);
    keyboard only; focus after errors; double click; server error, no network

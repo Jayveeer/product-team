@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Symlink agents and the product-team skill into $HOME/.claude.
+# Removes links to agents this repo no longer has.
 # Refuses (exit 1) if a non-symlink of the same name already exists, or if this
 # repo is not at $HOME/product-team: the agents call their guard hooks by that
 # path, and a hook that cannot be found does not block anything.
@@ -30,6 +31,11 @@ link() { # src dest
 }
 
 mkdir -p "$claude/agents" "$claude/skills" || exit 1
+
+for l in "$claude"/agents/*.md; do
+  [ -L "$l" ] && [ ! -e "$l" ] || continue
+  case "$(readlink "$l")" in "$repo"/agents/*) rm "$l" ;; esac
+done
 
 for f in "$repo"/agents/*.md; do
   [ -e "$f" ] || continue

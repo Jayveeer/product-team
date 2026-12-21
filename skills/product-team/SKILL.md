@@ -49,10 +49,15 @@ cat .product-team/state.json 2>/dev/null
   AskUserQuestion.
 - `preflight` not 0: stop and show its `pt:` message. Never commit, stash or
   discard the user's changes for them.
+- `dirty=yes resume=<stage>`: an earlier run stopped halfway. Show the list
+  from `git status --short` and ask whether to save those files as a "wip"
+  commit and carry on, or stop (bench: commit).
 - state.json with a stage other than `done`: say "Resuming from <stage>" and
-  redo that stage with fresh agents. `done`: new job; first `git mv`
-  `plan.md` and `report.md` into `.product-team/runs/<old slug>/`, delete
-  `state.json` and `design-review/`.
+  redo that stage with fresh agents. `done`: new job; first
+  `mkdir -p .product-team/runs/<old slug>`, `git mv` `plan.md`, `report.md`
+  and `baseline.txt` (those that exist) into it, rename each old test
+  `tests/e2e/pt/<name>.pt.mjs` except `site.pt.mjs` to `<old slug>-<name>.pt.mjs`
+  (they stay as regression tests), delete `state.json` and `design-review/`.
 - New project (`git=none empty=yes`, or `git=parent empty=yes` with
   `git check-ignore -q .` succeeding): `git init -q -b main`. Folder with
   files but no repo: ask before making one (bench: stop). Then `.gitignore`
@@ -86,13 +91,27 @@ out what it already says.
   gaps. Existing sites: describe the current look and keep it.
 
 Check it against the brief once, line by line, for anything missed. Commit;
-`plan_sha` = that commit.
+`plan_sha` = that commit. **Every** later approved change to the plan is
+committed at once and `plan_sha` moves to the new commit; otherwise step 5
+would undo it.
 
 **Gate 1.** Show the goal, pages, criteria, design direction, defaults,
 compliance flags and questions in plain words. Ask: Approve / Change something.
 After approval the plan changes only with the user's yes.
 
 ## 3. Build (stage `build`)
+
+**Existing site**: before the build, install the kit, run the site as it is now
+and save what already fails, so only new problems count later:
+
+```sh
+bash "$HOME/product-team/scripts/pt-kit.sh"
+bash "$HOME/product-team/scripts/pt-verify.sh" "$URL" "/,/a" baseline   # pages that exist today
+git add -A && git commit -qm "browser test kit and baseline"
+```
+List the serious old problems in the report. In later runs `known` lines are
+old problems; read their details for the pages this job touches, because the
+same check can hide a new one.
 
 Dispatch `pt-builder`: "Build everything in .product-team/plan.md on branch
 pt/<slug>." Only split the work into two dispatches if the plan is clearly
@@ -101,14 +120,11 @@ do nothing.
 
 ## 4. Check (stage `check`)
 
-Install the tools and the kit; keep the site's production build running at `$URL`:
+Install the kit (it uses the project's own package manager and never touches the
+project's own Playwright setup); keep the site's production build running at `$URL`:
 
 ```sh
-[ -f package.json ] || echo '{"private":true}' > package.json
-npm i -D --silent @playwright/test @axe-core/playwright lighthouse && npx playwright install webkit chromium firefox 2>&1 | tail -1
-mkdir -p tests/e2e
-[ -e playwright.config.ts ] || [ -e playwright.config.js ] || cp "$HOME/product-team/kit/playwright.config.ts" .
-cp "$HOME/product-team/kit/site.spec.ts" tests/e2e/
+bash "$HOME/product-team/scripts/pt-kit.sh"
 git add -A && git commit -qm "browser test kit"
 bash "$HOME/product-team/scripts/pt-verify.sh" "$URL" "/,/a,/b" site
 node "$HOME/product-team/scripts/pt-design-shots.cjs" --base "$URL" --out .product-team/design-review/round-1 \
@@ -122,7 +138,8 @@ Then dispatch together in one message and wait for both:
 - `pt-security` as well, **only** if the site has logins, payments, an admin
   area or uploads: base branch, plan path, URL.
 
-Commit the tester's tests; `tests_sha` = that commit.
+Commit the tester's tests; `tests_sha` = that commit. Do the same after
+**every** tester re-check that changed a test.
 
 ## 5. Fix (stage `fix`), at most 3 rounds
 
@@ -132,13 +149,16 @@ yourself on the evidence. One SendMessage to the builder with the whole list
 (id, where, what, expected). Then:
 
 1. `git diff --stat <plan_sha> -- .product-team/plan.md; git diff --stat
-   <tests_sha> -- tests/e2e playwright.config.*` must be empty. If not: `git
+   <tests_sha> -- tests/e2e 'playwright.config.*'` must be empty. If not: `git
    checkout <sha> -- <those files>`, commit and tell the user.
 2. Restart the site and run
-   `PT_BASE_URL=$URL PT_PAGES=... npx playwright test --reporter=line | tail -30`.
+   `PT_BASE_URL=$URL PT_PAGES=... npx playwright test -c
+   tests/e2e/pt/pt.config.mjs --reporter=line | tail -30`.
 3. SendMessage the tester to re-check only if it reported Critical or
    Important bugs. Retake screenshots into `round-2` for affected pages and
    SendMessage the design reviewer only for Critical or Important `DR-n`.
+   SendMessage `pt-security` for every Critical or Important `S-n`: only its
+   re-check closes it.
 
 Still open after round 3: stop, report exactly what is open, ask the user.
 
@@ -147,7 +167,7 @@ Still open after round 3: stop, report exactly what is open, ask the user.
 ```sh
 bash "$HOME/product-team/scripts/pt-verify.sh" "$URL" "/,/a,/b" all
 ```
-Every line must pass, and: each `AC-n` has a passing test in all three engines;
+No line may say `FAIL`, and: each `AC-n` has a passing test in all three engines;
 no Critical or Important finding open; compliance notes handled; `git status`
 clean. A failure goes back to step 5. Never call the site production ready with
 an item open unless the approved plan says it does not apply.
@@ -155,7 +175,8 @@ an item open unless the approved plan says it does not apply.
 ## 7. Preview, Gate 2, live (stages `preview`, `live`)
 
 - Preview: Vercel, Netlify or a branch deploy if the target has one, and run
-  `PT_BASE_URL=<preview> PT_PAGES=... npx playwright test --grep @smoke`;
+  `PT_BASE_URL=<preview> PT_PAGES=... npx playwright test -c tests/e2e/pt/pt.config.mjs
+  --grep @smoke`;
   otherwise the local production build.
 - **Gate 2.** Show the link, the finish-line results and open Minor points.
   Ask: Approve going live / Not yet. No target: "Approve (nothing is deployed)".

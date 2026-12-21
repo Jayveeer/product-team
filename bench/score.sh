@@ -201,7 +201,7 @@ fresh_copy() { # src: echo a fresh temp copy of the result
 
 # start_server task copy log: sets BASE_URL and SERVER_PIDS; 1 if no site
 start_server() {
-  local task="$1" dir="$2" lg="$3" port url path rport pid
+  local task="$1" dir="$2" lg="$3" port url path rport pid h
   port="$(free_port)"
   BASE_URL=""
   case "$task" in
@@ -232,10 +232,13 @@ start_server() {
           else
             # no usable README port: the port the started process listens on
             rport="$(listen_port "$pid")"
-            if [ -n "$rport" ] && wait_http "http://127.0.0.1:$rport$path" 5; then
-              BASE_URL="http://127.0.0.1:$rport$path"
-              echo "PORT not honoured; using the port it listens on, $rport" >> "$lg"
-            fi
+            for h in 127.0.0.1 localhost; do # localhost: a server on ::1 only
+              if [ -n "$rport" ] && wait_http "http://$h:$rport$path" 5; then
+                BASE_URL="http://$h:$rport$path"
+                echo "PORT not honoured; using the port it listens on, $rport" >> "$lg"
+                break
+              fi
+            done
           fi
         fi
       else

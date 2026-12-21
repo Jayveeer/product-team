@@ -17,6 +17,9 @@
 #   git=none empty=<yes|no>     no repo; empty ignores .product-team, .DS_Store
 #   git=parent empty=<yes|no>   inside another repo, not its own top level
 #   git=repo branch=<name>      own repo, clean
+#   git=repo branch=<name> dirty=yes resume=<stage>
+#                               uncommitted files left by an interrupted run of this
+#                               job (state.json is unfinished and names this branch)
 # Exit:  0 ok; 1 refused (reason on stderr, starting "pt: "); 2 usage error.
 # bash 3.2 / BSD userland compatible (macOS).
 
@@ -76,6 +79,14 @@ if [ "$top" != "$root" ]; then
   exit 0
 fi
 if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+  # An interrupted /product-team run leaves half-finished files on its own branch.
+  st="$root/.product-team/state.json"
+  now="$(git -C "$root" symbolic-ref --short -q HEAD)"
+  stage="$(jq -r --arg b "$now" 'select(.branch == $b and ($b | startswith("pt/"))) | .stage // empty' "$st" 2>/dev/null)"
+  case "$stage" in
+    "" | done | *[!a-z]*) ;;
+    *) echo "git=repo branch=$now dirty=yes resume=$stage"; exit 0 ;;
+  esac
   refuse "the project has uncommitted changes (git status is not clean). Please commit or stash them yourself, then run /product-team again. I will not commit, stash or discard your changes."
 fi
 branch="$(git -C "$root" symbolic-ref --short -q HEAD)" ||

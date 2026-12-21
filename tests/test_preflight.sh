@@ -90,6 +90,23 @@ rm "$repo/untracked.txt"
 git -C "$repo" switch -qc pt/foo
 run "$repo"
 assert_eq yes "$(printf '%s' "$OUT" | grep -qx 'git=repo branch=pt/foo' && echo yes)" "resume on pt/<slug> branch"
+echo "interrupted run: dirty files on the job's own branch"
+mkdir -p "$repo/.product-team"
+echo .product-team/state.json >"$repo/.gitignore"; git -C "$repo" add .gitignore; git -C "$repo" commit -qm ignore
+echo half >"$repo/half.txt"
+printf '{"branch":"pt/foo","stage":"build"}' >"$repo/.product-team/state.json"
+run "$repo"
+assert_eq "0 git=repo branch=pt/foo dirty=yes resume=build" "$RC $OUT" "offers to resume"
+for s in '{"branch":"pt/foo","stage":"done"}' '{"branch":"pt/other","stage":"build"}' '{"branch":"pt/foo"}' 'broken'; do
+  printf '%s' "$s" >"$repo/.product-team/state.json"
+  run "$repo"
+  assert_eq 1 "$RC" "dirty still refused with state $s"
+done
+git -C "$repo" switch -q main
+printf '{"branch":"main","stage":"build"}' >"$repo/.product-team/state.json"
+run "$repo"
+assert_eq 1 "$RC" "dirty main is never resumed"
+rm -rf "$repo/half.txt" "$repo/.product-team"
 git -C "$repo" checkout -q --detach
 run "$repo"
 assert_eq 1 "$RC" "detached HEAD exits 1"

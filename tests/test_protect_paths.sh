@@ -424,11 +424,11 @@ TESTER_ALLOW="$(agent_allow pt-tester)"
 TESTER_DENY="$(sed -n "s/.*PT_DENY_READ='\([^']*\)'.*/\1/p" "$here/../agents/pt-tester.md" | head -n 1)"
 assert_eq yes "$([ -n "$TESTER_ALLOW" ] && [ -n "$TESTER_DENY" ] && echo yes)" "pt-tester sets write and read limits"
 tz() { env_probe "$1" "tester: $2" "$3" "PT_ALLOW_ONLY=$TESTER_ALLOW" "PT_DENY_READ=$TESTER_DENY"; }
-tz 0 "Write acceptance tests allowed" "$(fj Write tests/e2e/pt/acceptance.pt.ts)"
+tz 0 "Write acceptance tests allowed" "$(fj Write tests/e2e/pt/acceptance.pt.mjs)"
 tz 0 "Write a /tmp script allowed" "$(fj Write /tmp/pt-x.mjs)"
 tz 2 "Write the client's own browser tests blocked" "$(fj Write tests/e2e/theirs.spec.ts)"
 tz 0 "Read the plan allowed" "$(rj Read .product-team/plan.md)"
-tz 0 "Read its own tests allowed" "$(rj Read tests/e2e/pt/a.pt.ts)"
+tz 0 "Read its own tests allowed" "$(rj Read tests/e2e/pt/a.pt.mjs)"
 for f in src/app.js server.js index.html styles.css main.py server/db.go index.php; do
   tz 2 "Read $f blocked" "$(rj Read "$f")"
   tz 2 "bash [cat $f] blocked" "$(bash_json "cat $f")"
@@ -442,16 +442,16 @@ done
 touch "$proj/menu.html"; mkdir -p "$proj/tests/e2e/pt"
 nl='
 '
-for c in "npx playwright test acceptance.pt.ts" "for p in / /menu.html; do curl -s -o /dev/null -w '%{http_code}' \"http://localhost:4173\$p\"; done" \
+for c in "npx playwright test acceptance.pt.mjs" "for p in / /menu.html; do curl -s -o /dev/null -w '%{http_code}' \"http://localhost:4173\$p\"; done" \
   "cat > /tmp/x.mjs <<'EOF'${nl}for (const u of ['/', '/about']) await page.goto('menu.html');${nl}EOF${nl}node /tmp/x.mjs" \
-  "cat > tests/e2e/pt/a.pt.ts <<'EOF'${nl}const pages=['/', 'menu.html', 'src/app.js'];${nl}EOF" \
-  "PT_BASE_URL=http://localhost:1 npx playwright test -c tests/e2e/pt/pt.config.ts --project=webkit 2>&1 | tail -40" \
-  "npx playwright test -c tests/e2e/pt/pt.config.ts tests/e2e/pt/a.pt.ts -g AC-1 > /tmp/o.txt" \
-  "git status --short" "git log --oneline -5" "git diff --stat" "git diff -- tests/e2e/pt/a.pt.ts" "git show HEAD:.product-team/plan.md"; do
+  "cat > tests/e2e/pt/a.pt.mjs <<'EOF'${nl}const pages=['/', 'menu.html', 'src/app.js'];${nl}EOF" \
+  "PT_BASE_URL=http://localhost:1 npx playwright test -c tests/e2e/pt/pt.config.mjs --project=webkit 2>&1 | tail -40" \
+  "npx playwright test -c tests/e2e/pt/pt.config.mjs tests/e2e/pt/a.pt.mjs -g AC-1 > /tmp/o.txt" \
+  "git status --short" "git log --oneline -5" "git diff --stat" "git diff -- tests/e2e/pt/a.pt.mjs" "git show HEAD:.product-team/plan.md"; do
   tz 0 "bash [$c] allowed" "$(bash_json "$c")"
 done
 for c in "git show" "git show HEAD" "git diff main...HEAD" "git log -p" "git log --patch -3" "git blame README.md" "git show HEAD~1:menu.html" \
-  "git diff -- tests/e2e/pt/a.pt.ts src/app.js" "git -C . show HEAD" "cat server/db.go" "npx playwright test; cat menu.html" \
+  "git diff -- tests/e2e/pt/a.pt.mjs src/app.js" "git -C . show HEAD" "cat server/db.go" "npx playwright test; cat menu.html" \
   "node <<'EOF'${nl}require('fs').readFileSync('src/app.js')${nl}EOF" "cat > src/a.js <<'EOF'${nl}x${nl}EOF" \
   "for p in / /x; do rm -rf \$p; curl -s http://localhost:1; done" "for p in src/a.js; do curl -s http://localhost:1 -o \$p; done" \
   "node -e \"require('fs').readFileSync('src/app.js')\""; do

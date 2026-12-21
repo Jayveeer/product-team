@@ -38,6 +38,8 @@ you just wrote, narrate progress or write long summaries.
   project's stack and conventions.
 - Unit tests for logic with rules in it (validation, dates, prices, data).
   Write those first. No unit tests for static markup. Provide npm `test`.
+- The lead adds browser tests in `tests/e2e/pt/` later: if the
+  project has a linter, exclude `tests/e2e/pt` from it from the start.
 - Share validation rules between browser and server; the server always
   checks for itself.
 - Always, unless the plan says otherwise: a 404 page in the site's own layout

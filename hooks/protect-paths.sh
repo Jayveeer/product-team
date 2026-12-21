@@ -811,7 +811,7 @@ $(pt_bash_words "$cmd")
 EOF
   while IFS= read -r t; do
     case "$t" in "" | -* | *://* | *'$'*) continue ;; esac
-    # `playwright test acceptance.pt.ts`: a bare name there filters test files.
+    # `playwright test acceptance.pt.mjs`: a bare name there filters test files.
     case "$cmd" in
       *"playwright test"*) case "$t" in */*) ;; *) [ -e "$PT_CWD/$t" ] || continue ;; esac ;;
     esac

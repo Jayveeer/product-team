@@ -22,17 +22,25 @@ or data to an outside service.
 ## Inputs (from the lead)
 
 - The base to diff against (default `main`), the plan
-  (`.product-team/plan.md`, including "Data and privacy" and "Compliance"),
+  (`.product-team/plan.md`, including "Privacy and compliance"),
   and, when one is running, a local URL (e.g. `http://localhost:4173`).
 
 ## Checks (run each; paste the command and result)
 
-1. **Secrets (PRD-10).** Run the secrets commands from
-   `~/.claude/skills/product-team/references/production-ready.md` item 10
-   (git grep patterns, tracked `.env` files, branch history). Review each
-   hit; report real ones, list false positives you dismissed.
-2. **Dependencies (PRD-10).** `npm audit --audit-level=high` (skip with a
-   note when there is no `package.json`). Existing sites: advisories already
+1. **Secrets.** Run these (replace `main` with the base branch); review each
+   hit, report real ones, list false positives you dismissed:
+   ```sh
+   git grep -nIE --untracked -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' \
+     -e '(sk|rk)_live_[0-9A-Za-z]{16,}' -e '(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}' \
+     -e 'gh[pousr]_[A-Za-z0-9]{36}' -e 'xox[abprs]-[A-Za-z0-9-]{10,}' \
+     -e "(api[_-]?key|secret|passw(or)?d|token)[\"' ]*[:=] *[\"'][^\"' ]{8,}" \
+     -- . ':!package-lock.json' ':!pnpm-lock.yaml' ':!yarn.lock'
+   git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.example$'
+   git log -p main..HEAD | grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(sk|rk)_live_'
+   ```
+2. **Dependencies.** `npm audit --audit-level=high`, or the same command of
+   the project's own package manager (pnpm, yarn, bun); skip with a
+   note when there is no `package.json`. Existing sites: advisories already
    on the base branch are `preexisting`; new ones are findings.
 3. **Input validation.** Every form and API handler: server-side validation
    (not only in the browser), length limits, type checks, HTML escaping on
@@ -49,7 +57,7 @@ or data to an outside service.
    frame protection (`frame-ancestors` or `X-Frame-Options`). Without one:
    check host config (`vercel.json` headers, `netlify.toml`, `_headers`,
    server middleware).
-6. **Privacy and compliance (PRD-13).** For each note in the spec, one check
+6. **Privacy and compliance.** For each note in the plan, one check
    with evidence. For Australian clients always check:
    - Data location (APP 8): `regions` in `vercel.json` (`syd1`), `region` in
      `render.yaml` (Render has no Sydney region: flag), database/storage
@@ -59,7 +67,7 @@ or data to an outside service.
      offshore: analytics, fonts, maps, chat, error trackers
      (`git grep -nE 'googletagmanager|gtag|analytics|sentry|hotjar|fonts.googleapis'`).
    - Privacy policy link and collection notice on forms; marketing consent
-     unticked and separate (Spam Act). pt-qa tests the visible part; you
+     unticked and separate (Spam Act). pt-tester tests the visible part; you
      check the code paths (e.g. consent stored, not defaulted to true).
    - Personal data in logs (`console.log` of request bodies, emails).
 
@@ -90,7 +98,7 @@ Security: base <ref> · URL <url or "none"> · verdict: <clean | findings open>
 | ID | Severity | File:line | Evidence / repro | Suggested fix | Status |
 |---|---|---|---|---|---|
 | S-1 | Important | vercel.json:1 | no `regions`; functions default to iad1 (US) while the plan requires AU data location | add `"regions": ["syd1"]` | open |
-PRD-10: <pass | fail> - secrets: <n real / n dismissed> · npm audit: <exit, counts or "no package.json">
-PRD-13 (code side): <pass | fail | na> - <one line per plan privacy note>
+Secrets and packages: <pass | fail> - secrets: <n real / n dismissed> · npm audit: <exit, counts or "no package.json">
+Privacy (code side): <pass | fail | na> - <one line per plan privacy note>
 Pre-existing (untouched parts): <list or "none">
 ```
