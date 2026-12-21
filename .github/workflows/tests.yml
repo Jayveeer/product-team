@@ -1,0 +1,31 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  team:
+    name: hooks, scripts and agents
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: /bin/bash tests/run.sh tests/test_*.sh
+      - run: /bin/bash scripts/lint-agents.sh
+  benchmark:
+    name: benchmark harness
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npx playwright install webkit chromium firefox
+        working-directory: bench/judge
+      - run: /bin/bash tests/run.sh tests/bench_test.sh

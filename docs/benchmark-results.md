@@ -50,7 +50,7 @@ Raw data (not in git): `bench/results/r4`, `r4-plain`, `r4-rep1..3`.
 
 # Re-test: the slim team (r5, 2026-12-21)
 
-After r4 the team was cut from nine agents to three (commit 4d35267; the old
+After r4 the team was cut from nine agents to three (commit 6c46cf9; the old
 one is tag `full-team-v1`) and built the same job again from nothing.
 
 | Setup | Hidden tests | Checklist | Bugs found by reviewer | Design /100 | Cost (USD) |
@@ -80,7 +80,7 @@ job would show whether the gain holds. Gates were again automatic.
 
 # Different job: planted bugs in an existing café site (r6, 2026-12-21)
 
-Slim team (4d35267, unchanged since r5) against plain Claude. Ten planted bugs,
+Slim team (6c46cf9, unchanged since r5) against plain Claude. Ten planted bugs,
 three reported by the client, plus a new events filter. One build each.
 
 | Setup | Hidden tests | Planted bugs fixed | Checklist | Bugs found by reviewer | Design /100 | Cost (USD) | Time |

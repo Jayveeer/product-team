@@ -1,5 +1,10 @@
 # Product Team — design
 
+> **Historical.** This is the original design, for a team of seven to nine
+> agents. The benchmark showed that team cost far more without better results,
+> so it was cut to the current one. See [benchmark-results.md](benchmark-results.md)
+> and the tag `full-team-v1`.
+
 Date: 2026-12-12 · Status: draft for approval
 
 ## Intent and why

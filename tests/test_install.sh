@@ -17,6 +17,11 @@ echo "stub" > "$repo/skills/product-team/SKILL.md"
 export HOME="$tmp/home dir"
 mkdir -p "$HOME"
 
+# repo not at $HOME/product-team: refused, nothing linked (hooks would not be found)
+assert_exit 1 bash "$repo/scripts/install.sh"
+assert_eq 0 "$([ -e "$HOME/.claude" ] && echo 1 || echo 0)" "wrong location: nothing installed"
+ln -s "$repo" "$HOME/product-team"
+
 # (a) install links agent and skill to the repo
 assert_exit 0 bash "$repo/scripts/install.sh"
 assert_eq "$repo/agents/pt-planner.md" "$(readlink "$HOME/.claude/agents/pt-planner.md")" "agent symlink target"
